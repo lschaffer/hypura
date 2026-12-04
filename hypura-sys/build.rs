@@ -23,9 +23,9 @@ fn main() {
         .define("GGML_METAL_EMBED_LIBRARY", "ON")
         .define("GGML_CPU", "ON")
         .define("GGML_NATIVE", "OFF")
-        .define("GGML_BLAS", "OFF")
+        .define("GGML_BLAS", "ON")
         .define("GGML_OPENMP", "OFF")
-        .define("GGML_CPU_REPACK", "OFF");
+        .define("GGML_CPU_REPACK", "ON");
 
     #[cfg(target_arch = "aarch64")]
     {
@@ -44,6 +44,7 @@ fn main() {
     println!("cargo:rustc-link-lib=static=ggml");
     println!("cargo:rustc-link-lib=static=ggml-base");
     println!("cargo:rustc-link-lib=static=ggml-cpu");
+    println!("cargo:rustc-link-lib=static=ggml-blas");
     println!("cargo:rustc-link-lib=static=ggml-metal");
 
     // Link macOS frameworks

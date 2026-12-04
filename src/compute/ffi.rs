@@ -437,6 +437,9 @@ impl LlamaContext {
         params.offload_kqv = true;
         params.op_offload = op_offload;
 
+        let arch = model.architecture().unwrap_or_default();
+        let is_inkling2 = arch.starts_with("inkling2");
+
         if let Some(kv) = kv_quant {
             let ggml_type = match kv {
                 KvQuantization::F16 => hypura_sys::ggml_type_GGML_TYPE_F16,
@@ -445,6 +448,11 @@ impl LlamaContext {
             };
             params.type_k = ggml_type;
             params.type_v = ggml_type;
+            // Explicitly enable Flash Attention when using quantized K/V (Q8_0 / Q4_0) so
+            // Metal uses fused FA kernels and quantized V-cache instead of falling back to F16.
+            if !matches!(kv, KvQuantization::F16) && !is_inkling2 {
+                params.flash_attn_type = hypura_sys::llama_flash_attn_type_LLAMA_FLASH_ATTN_TYPE_ENABLED;
+            }
             tracing::info!("KV cache quantization: {:?}", kv);
         }
 
@@ -456,14 +464,20 @@ impl LlamaContext {
         // Workaround for llama.cpp graph-reuse bug on inkling2_loop hybrid ISWA + recurrent graphs,
         // where reusing the reserved n_ubatch graph causes GGML_ASSERT(i1 >= 0 && i1 < ne1) in
         // ggml_compute_forward_set_rows on the first full-ubatch prefill.
-        if model.architecture().map_or(false, |a| a.starts_with("inkling2"))
-            && std::env::var_os("LLAMA_GRAPH_REUSE_DISABLE").is_none()
-        {
+        if is_inkling2 && std::env::var_os("LLAMA_GRAPH_REUSE_DISABLE").is_none() {
             tracing::info!("Disabling llama.cpp graph reuse for inkling2 architecture to prevent SET_ROWS crash");
             std::env::set_var("LLAMA_GRAPH_REUSE_DISABLE", "1");
         }
 
-        let ptr = unsafe { hypura_sys::llama_init_from_model(model.as_ptr(), params) };
+        let mut ptr = unsafe { hypura_sys::llama_init_from_model(model.as_ptr(), params) };
+        // If explicit Flash Attention init failed for an unsupported head dim, retry with AUTO.
+        if ptr.is_null()
+            && params.flash_attn_type == hypura_sys::llama_flash_attn_type_LLAMA_FLASH_ATTN_TYPE_ENABLED
+        {
+            tracing::warn!("Flash Attention init failed for arch '{arch}'; retrying with AUTO");
+            params.flash_attn_type = hypura_sys::llama_flash_attn_type_LLAMA_FLASH_ATTN_TYPE_AUTO;
+            ptr = unsafe { hypura_sys::llama_init_from_model(model.as_ptr(), params) };
+        }
         anyhow::ensure!(!ptr.is_null(), "Failed to create llama context");
 
         Ok(Self { ptr })
@@ -480,6 +494,43 @@ impl LlamaContext {
             1 => anyhow::bail!("KV cache full — try reducing context or batch size"),
             _ => anyhow::bail!("llama_decode failed with code {ret}"),
         }
+    }
+
+    /// Decode a small batch starting at `start_pos`, requesting output logits for EVERY token
+    /// (`logits[i] = 1`). Used for lossless prompt-lookup n-gram speculative verification.
+    pub fn decode_with_all_logits(&mut self, tokens: &[i32], start_pos: i32) -> anyhow::Result<()> {
+        if tokens.is_empty() {
+            return Ok(());
+        }
+        let n = tokens.len() as i32;
+        unsafe {
+            let mut batch = hypura_sys::llama_batch_init(n, 0, 1);
+            batch.n_tokens = n;
+            for (i, &tok) in tokens.iter().enumerate() {
+                *batch.token.add(i) = tok;
+                *batch.pos.add(i) = start_pos + i as i32;
+                *batch.n_seq_id.add(i) = 1;
+                *(*batch.seq_id.add(i)) = 0;
+                *batch.logits.add(i) = 1;
+            }
+            let ret = hypura_sys::llama_decode(self.ptr, batch);
+            hypura_sys::llama_batch_free(batch);
+            match ret {
+                0 => Ok(()),
+                1 => anyhow::bail!("KV cache full — try reducing context or batch size"),
+                _ => anyhow::bail!("llama_decode (speculative batch) failed with code {ret}"),
+            }
+        }
+    }
+
+    /// Returns `true` if the underlying memory module supports partial KV cache removal/shifting
+    /// (true for standard attention KV caches; false for hybrid recurrent/SSM models).
+    pub fn can_shift_memory(&self) -> bool {
+        let mem = unsafe { hypura_sys::llama_get_memory(self.ptr) };
+        if mem.is_null() {
+            return false;
+        }
+        unsafe { hypura_sys::llama_memory_can_shift(mem) }
     }
 
     /// Get performance counters.

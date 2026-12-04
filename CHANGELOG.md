@@ -4,6 +4,32 @@ All notable changes to the **Hypura** project are documented in this file.
 
 ---
 
+## [0.2.9] - 2026-12-04
+
+### ⚡ Inference Speed Pack & Lossless N-gram Speculative Decoding
+
+See **[`docs/PERFORMANCE_OPTIMIZATIONS.md`](docs/PERFORMANCE_OPTIMIZATIONS.md)** for full technical details and benchmarks.
+
+#### 1. Lossless Prompt-Lookup N-gram Speculative Decoding (`src/compute/inference.rs`, `src/compute/ffi.rs`)
+* Added `find_ngram_draft()` (4/3/2-gram backwards prompt-lookup over the most recent 8,192 tokens, `<5 µs` overhead, **0 MB extra VRAM**) and `LlamaContext::decode_with_all_logits()`.
+* Automatically activates on full-GPU pure-attention models (`all_layers_on_gpu && n_swa <= 0 && can_shift_memory()`) with exact sampler verification and instant KV rollback (`trim_kv_to_prefix`), delivering **bit-for-bit identical output** at up to **2×+ coding speed** (**15.9 $\to$ 33.1 tok/s**, 66% acceptance rate on `Devstral-Small-2-24B-Instruct-2512-Q4_K_M` Rust refactoring on M4 Pro 24 GB).
+* Can be disabled for A/B benchmarking via `HYPURA_DISABLE_SPECULATIVE=1`.
+
+#### 2. Apple Accelerate (AMX) BLAS, CPU Repack & Explicit Flash Attention (`hypura-sys/build.rs`, `src/compute/ffi.rs`)
+* Enabled `GGML_BLAS=ON` (`BLAS (Accelerate)` backend), `GGML_CPU_REPACK=ON`, and linked static `ggml-blas` for 2×–4× faster CPU fallback layers on Apple Silicon.
+* Explicitly enabled `LLAMA_FLASH_ATTN_TYPE_ENABLED` when KV quantization (`Q8_0` / `Q4_0`) is active (with automatic fallback to `AUTO`), ensuring Metal uses fused quantized Flash Attention kernels.
+
+#### 3. Full-GPU Prefill Batching, Dynamic Metal Budget & Zero-Copy Pure-Attention Sessions (`src/compute/inference.rs`)
+* Raised full-GPU prefill batching from `512/256` to **`2048/1024`** and fixed `MmapWithCpuOutputOverride` so models with all repeating layers on GPU (`n_gpu_layers >= max_layer + 2`) properly enable the full-GPU fast path.
+* Replaced flat 3.6 GiB `runtime_overhead` on 24 GB Macs with an architecture-aware budget (`1.8 GiB` for 24–48L models, `2.4 GiB` for deep/hybrid models, `3.6 GiB` for looped models), reclaiming up to **+1.8 GiB** of Metal working set.
+* Skipped redundant `save_state_to_memory()` calls on pure-attention models (`can_shift_memory() && n_swa <= 0`) where in-place KV prefix reuse already succeeds in `<1 ms`.
+
+#### 4. Documentation Overhaul (`README.md`, `docs/PERFORMANCE_OPTIMIZATIONS.md`)
+* Added [`docs/PERFORMANCE_OPTIMIZATIONS.md`](docs/PERFORMANCE_OPTIMIZATIONS.md) documenting all 6 optimizations, live M4 Pro benchmarks, and 2026 20B–31B coding model recommendations.
+* Updated [`README.md`](README.md) with macOS Menu Bar App (`Hypura.app` & notarized DMG), `pull`/`rm` model management, Ollama registry & auto-discovery, 2026 benchmarks, and full CLI/API reference.
+
+---
+
 ## [0.2.8] - 2026-11-24
 
 ### 🚀 Ollama Registry Pull, `llama.cpp` Upgrade & Inkling 2 Mini Support

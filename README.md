@@ -5,156 +5,171 @@
 |  _  | |_| | |_) | |_| | | | (_| |
 |_| |_|\__, | .__/ \__,_|_|  \__,_|
        |___/|_|
-   Run models too big for your Mac's memory
+   High-speed & storage-tier-aware LLM inference for Apple Silicon
 ```
 
-Hypura is a storage-tier-aware LLM inference scheduler for Apple Silicon.
-It places model tensors across GPU, RAM, and NVMe tiers based on access
-patterns, bandwidth costs, and hardware capabilities — enabling models
-that exceed physical memory to run without crashing the system.
+**Hypura** is a high-performance, storage-tier-aware LLM inference engine, CLI, and native macOS Menu Bar application for Apple Silicon (M1/M2/M3/M4).
 
-Run a 31 GB Mixtral 8x7B on a 32 GB Mac Mini at 2.2 tok/s. A 40 GB Llama 70B at 0.3 tok/s. Vanilla llama.cpp crashes on both.
+* **Models that fit in Unified Memory** run at maximum Metal GPU speed — boosted by **Lossless Prompt-Lookup N-gram Speculative Decoding** (up to **2×+ faster** on coding & tool-calling tasks with **0 MB extra VRAM**), fused quantized Flash Attention (`Q8_0`/`Q4_0`), `2048/1024` Metal prefill batches, persistent KV prefix reuse, and Apple Accelerate AMX BLAS.
+* **Models larger than Unified Memory** stream seamlessly across **GPU (Metal) $\to$ RAM $\to$ NVMe** without crashing macOS, using MoE expert-router interception, neuron caching (99.5% hit rate), and dense FFN pooling.
+* **Drop-in OpenAI (`/v1/*`) & Ollama (`/api/*`) compatibility** with native multi-turn tool calling for **Qwen 3/3.5/3.8, Gemma 4, Devstral / Mistral 3, GPT-OSS (Harmony), Granite 4, Nemotron, GLM-4, and Inkling 2**.
 
-## Why does this matter?
+---
 
-Consumer hardware (MacBook Pro, Mac Studio) ships with fast unified memory
-and NVMe storage, but limited capacity. A 32 GB M1 Max cannot naively load
-a 40 GB model — the OS will swap-thrash until the OOM killer intervenes.
+## ✨ What's New (Fork Highlights)
 
-Hypura solves this by understanding the model architecture:
+* **Native macOS Menu Bar App (`Hypura.app` & Notarized `.dmg`)**: Quiet menu bar daemon (`⚡`), native AppKit Settings (`Cmd+,`), **Live Server Activity Log Window (`Cmd+L`)**, automatic CLI symlink (`~/.local/bin/hypura`), and Apple Developer ID notarization scripts.
+* **Lossless N-gram Speculative Decoding & Speed Engine (v0.2.9)**: Up to **33.1 tok/s** on dense 24B coding models (`Devstral-Small-2-24B`) on a 24 GB Mac mini M4 Pro — **2.08× faster** than standard decode with bit-for-bit identical output and zero extra memory. See **[docs/PERFORMANCE_OPTIMIZATIONS.md](docs/PERFORMANCE_OPTIMIZATIONS.md)**.
+* **Full Model Management (`pull` / `rm` / `list`)**: Pull GGUF models directly from the **Ollama Registry** (`registry.ollama.ai`), **Hugging Face** (`owner/repo:quant` with live tree API auto-matching), direct URLs, or built-in aliases — plus automatic zero-config discovery of existing `~/.ollama/models`.
+* **Up-to-date `llama.cpp` Backend (`51831d47d`)**: Supports modern 2026 quantizations (`NVFP4`, `MXFP4`, `Q2_0`, `Q1_0`, `TQ1_0`, `TQ2_0`, `F8_E4M3`), multi-shard split GGUFs, Apple Accelerate BLAS (`AMX`), and latest architectures.
 
-- **Norms and embeddings** are tiny but accessed every token — pinned to GPU
-- **MoE expert routing** exploits sparsity — only 2 of 8 experts fire per token.
-  Router interception identifies selected experts in the eval callback, then loads
-  only the needed expert strides from NVMe (75% I/O reduction). A neuron cache tracks
-  loaded expert slices across tokens, achieving 99.5% hit rate from temporal locality.
-  Co-activation tracking predicts which experts will fire next for speculative prefetch.
-- **Dense FFN weights** (gate, up, down — ~60% of model size) stream from NVMe through
-  a dynamically-sized pool buffer while attention + norms stay GPU-resident. Prefetch
-  lookahead depth scales automatically with available memory.
+---
 
-The result: models that would crash your machine under naive mmap become runnable.
-Models that fit in memory run at full Metal GPU speed with zero overhead.
+## ⚡ Performance Benchmarks
 
-## How it works
+### Apple M4 Pro (24 GB Unified Memory, 273 GB/s) — 2026 Coding & Agentic Models
 
-Hypura reads the GGUF file, profiles your hardware (GPU working set, RAM, NVMe bandwidth),
-and solves a placement optimization that assigns every tensor to a tier:
+| Model | Active / Total | Size | Mode | Prefill / Gen Speed | Recommended `ctx` | Notes |
+| :--- | :--- | :---: | :--- | :---: | :---: | :--- |
+| **`lklimek/gemma4-text:26b-a4b-it-qat`** | 4B / 26B MoE | 13.4 GB | Full Metal | **35–55 tok/s** | `32768` (`q8_0`) | Best speed + multi-tool balance |
+| **`Devstral-Small-2-24B-Instruct-2512`** | 24B Dense | 14.3 GB | Full Metal + N-gram Spec | **33.1 tok/s** *(15.9 base)* | `16384`–`32768` (`q8_0`) | **2.08× coding speedup** (66% n-gram accept, 0 MB extra VRAM) |
+| **`Qwen 3.8 27B` (`qwen3.8:27b`)** | 27B Hybrid SSM | 15.7 GB | Full Metal | **14–17 tok/s** | `16384`–`32768` (`q8_0`) | Top dense coding quality; tiny hybrid KV cache |
+| **`Ministral 3 14B` / `Qwen 3 14B`** | 14B Dense | 8.5 GB | Full Metal + N-gram Spec | **25–45 tok/s** | `32768`–`65536` (`q8_0`) | Huge context headroom for large repos |
+| *`Inkling 2 Mini` (`inkling2_loop`)* | *5.4B / 26B Looped* | *15.5 GB* | *Requires 32 GB+ RAM* | *Partial CPU on 24 GB* | *`16384` (32 GB+ Mac)* | *48 looped layers + F16 KV exceeds 24 GB GPU limit* |
 
-- **GPU (Metal)** — Attention layers, norms, embeddings. Fastest access, limited by `recommendedMaxWorkingSetSize`.
-- **RAM** — Overflow layers that don't fit in the GPU working set. Accessed via mmap.
-- **NVMe** — Remaining layers loaded on-demand via direct I/O (`F_NOCACHE` + `pread`), prefetched ahead of the forward pass.
+### Apple M1 Max (32 GB Unified Memory, ~5.1 GB/s NVMe) — Oversized Streaming Models
 
-Hypura selects the best inference mode automatically based on model size, architecture, and available memory:
-
-- **Full-resident** — Model fits in GPU+RAM. No NVMe I/O. Full Metal speed.
-- **Expert-streaming** — For MoE models (Mixtral). Only non-expert tensors (~1 GB) stay on GPU. Expert tensors stream from NVMe through a pool buffer on demand, with a neuron cache (99.5% hit rate) that eliminates most I/O after warmup.
-- **Dense FFN-streaming** — For dense models too large for GPU (Llama 70B). Attention + norms stay on GPU (~8 GB). FFN tensors (~32 GB) stream from NVMe through a dynamically-sized pool buffer, with scaled prefetch lookahead.
-
-Pool buffer size, prefetch depth, and memory budgets are computed automatically from your hardware profile — no manual tuning needed.
-
-## Performance
-
-All benchmarks on **M1 Max, 32 GB unified memory, ~5.1 GB/s NVMe sequential read**.
-
-| Model | Size | GPU | NVMe | Mode | Hypura | llama.cpp | Notes |
-|---|---|---|---|---|---|---|---|
-| Qwen 2.5 14B Q4_K_M | 8.4 GB | 8.4 GB | — | full-resident | **21 tok/s** | ~21 tok/s | Fits in GPU; no overhead |
+| Model | Size | GPU | NVMe | Mode | Hypura | vanilla llama.cpp | Notes |
+| :--- | :---: | :---: | :---: | :--- | :---: | :---: | :--- |
+| Qwen 2.5 14B Q4_K_M | 8.4 GB | 8.4 GB | — | full-resident | **21 tok/s** | ~21 tok/s | Fits in GPU; zero overhead |
 | Mixtral 8x7B Q5_K_M | 30.9 GB | 1.1 GB | 29.8 GB | expert-streaming | **2.2 tok/s** | **OOM** | All layers on Metal; 99.5% cache hit rate |
-| Llama 3.3 70B Q4_K_M | 39.6 GB | 7.8 GB | 31.8 GB | dense-FFN-streaming | **0.3 tok/s** | **OOM** | All layers on Metal; dynamic 24-slot pool, 7-layer prefetch |
+| Llama 3.3 70B Q4_K_M | 39.6 GB | 7.8 GB | 31.8 GB | dense-FFN-streaming | **0.3 tok/s** | **OOM** | Dynamic 24-slot pool, 7-layer prefetch |
 
-**Key takeaway:** For models that fit in memory, Hypura adds zero overhead. For models that don't fit, Hypura is the difference between "runs" and "crashes." Expert-streaming on Mixtral achieves usable interactive speeds by keeping only non-expert tensors on GPU and exploiting MoE sparsity (only 2/8 experts fire per token). Dense FFN-streaming extends this to non-MoE models like Llama 70B. Pool sizes and prefetch depth scale automatically with available memory.
+---
 
 ## 🎬 Real-World Agent Demos & Workflows
 
-Hypura has been verified in production agentic workflows (retrieving and analyzing live weather station telemetry and executing multi-turn tool calls):
+Hypura has been verified in production multi-turn agentic & MCP workflows:
 
-- 📺 **[CumulusAI + Hypura: Gemma 4 26B Checks Datalogger Flash Space](https://youtu.be/6BRQYrkONqg)** — Live diagnostic check of remote meteorological station storage via cloud API.
-- 📺 **[CumulusAI + Hypura: Run an Oversized Qwen 3.8 27B on Mac mini M4 Pro](https://youtu.be/brzBlL2LutQ)** — Multi-station telemetry queries, temperature filtering, reasoning, and chart formatting on 24GB Unified RAM.
-- 📺 **[Tealkit + Hypura: Cross-Platform Native Agent Workflow](https://youtu.be/i28xrFum3KM)** — Windows 11 client orchestrating multi-step agent actions over LAN to Hypura on Apple Silicon.
+* 📺 **[CumulusAI + Hypura: Gemma 4 26B Checks Datalogger Flash Space](https://youtu.be/6BRQYrkONqg)** — Live diagnostic check of remote meteorological station storage via cloud API.
+* 📺 **[CumulusAI + Hypura: Run an Oversized Qwen 3.8 27B on Mac mini M4 Pro](https://youtu.be/brzBlL2LutQ)** — Multi-station telemetry queries, temperature filtering, reasoning, and chart formatting on 24 GB Unified RAM.
+* 📺 **[Tealkit + Hypura: Cross-Platform Native Agent Workflow](https://youtu.be/i28xrFum3KM)** — Windows 11 client orchestrating multi-step agent actions over LAN to Hypura on Apple Silicon.
 
-See **[docs/REAL_WORLD_TESTS.md](docs/REAL_WORLD_TESTS.md)** for detailed model evaluations and agent benchmarks.
+See **[docs/REAL_WORLD_TESTS.md](docs/REAL_WORLD_TESTS.md)** for detailed evaluations and agent benchmarks.
 
-## Install
+---
 
-Hypura builds from source with Cargo. You'll need Rust 1.75+ and CMake (for the vendored llama.cpp).
+## 📦 Installation
+
+### Option 1: Native macOS Menu Bar App (`Hypura.app` / `.dmg`)
+Build and install the native macOS Menu Bar app (includes embedded binary, Settings UI, Live Log Window, and automatic `~/.local/bin/hypura` CLI symlink):
 
 ```sh
-git clone --recurse-submodules https://github.com/t8/hypura.git
+git clone --recurse-submodules https://github.com/lschaffer/hypura.git
 cd hypura
-cargo build --release
+
+# Build & install /Applications/Hypura.app
+./scripts/package_macos_app.sh
+cp -R dist/Hypura.app /Applications/
+open /Applications/Hypura.app
+
+# Or build a distributable drag-and-drop .dmg installer:
+./scripts/package_dmg.sh
 ```
 
-The binary is at `target/release/hypura`.
+See **[docs/MACOS_APP_AND_CLI_GUIDE.md](docs/MACOS_APP_AND_CLI_GUIDE.md)** for Settings (`Cmd+,`), Log Window (`Cmd+L`), and Apple Notarization (`scripts/create_xcarchive.sh`).
 
-> Homebrew tap coming soon.
-
-## Quick start
+### Option 2: CLI Build from Source
+Requires Rust 1.75+ and CMake (for vendored `llama.cpp`).
 
 ```sh
-# Profile your hardware (runs once, cached)
+cargo build --release
+# Binary is at target/release/hypura
+```
+
+---
+
+## 🚀 Quick Start (CLI)
+
+```sh
+# 1. Profile your hardware once (cached)
 hypura profile
 
-# Run inference on a GGUF model
+# 2. List all discovered local GGUF + Ollama (~/.ollama/models) models
+hypura list
+
+# 3. Pull a model from Hugging Face, Ollama Registry, or direct URL
+hypura pull unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF:Q4_K_M
+hypura pull qwen3.8:27b
+hypura pull qwen2.5:3b
+
+# 4. Start dynamic multi-model HTTP server (loads models on demand, auto-unloads when idle)
+hypura serve -p 6000 -c 32768 --kv-quant q8_0 --idle-timeout 1800
+
+# 5. Or pre-warm a specific model directly
+hypura serve "Devstral-Small-2-24B-Instruct-2512-Q4_K_M" -p 6000 -c 16384
+
+# 6. Remove a model to reclaim disk space
+hypura rm Inkling-2-Mini-UD-Q4_K_M
+
+# 7. Run one-shot or interactive CLI inference / inspect / benchmark
 hypura run ./model.gguf --prompt "Hello, world"
-
-# Interactive chat
-hypura run ./model.gguf --interactive
-
-# Benchmark: Hypura scheduling vs naive baseline
-hypura bench ./model.gguf
-
-# Inspect model placement plan without loading
 hypura inspect ./model.gguf
+hypura bench ./model.gguf
 ```
 
-Start with `--max-tokens 10` on untested models before scaling up.
+---
 
-## HTTP Server (Ollama & OpenAI Compatible)
+## 🌐 HTTP Server (OpenAI & Ollama Compatible)
 
-Hypura exposes both an **Ollama-compatible** and an **OpenAI-compatible (`/v1/*`)** HTTP API, making it a drop-in replacement for tools like [OpenClaw](https://github.com/openclaw/openclaw), [Cursor](https://www.cursor.com), [Cline](https://github.com/cline/cline), [Continue.dev](https://continue.dev), LangChain, and standard OpenAI SDKs.
-
-```sh
-hypura serve ./model.gguf
-# Hypura serving model
-#   Endpoint: http://127.0.0.1:8080
-#   Ollama API: /api/generate, /api/chat, /api/tags
-#   OpenAI API: /v1/models, /v1/chat/completions, /v1/completions
-```
+Drop-in local backend for **Cline, Cursor, Continue.dev, Aider, OpenCode, OpenClaw, LangChain**, and any OpenAI or Ollama SDK.
 
 ### Supported API Endpoints
 
 | Endpoint | Standard | Description |
-|---|---|---|
+| :--- | :--- | :--- |
 | `GET /` | Common | Health check |
-| `GET /v1/models` | OpenAI | List loaded and registered models |
-| `POST /v1/chat/completions` | OpenAI | Chat completions (JSON response or SSE streaming with `stream: true`), tool calls |
-| `POST /v1/completions` | OpenAI | Prompt completions (JSON response or SSE streaming) |
+| `GET /v1/models` | OpenAI | List all registered local & Ollama models |
+| `POST /v1/chat/completions` | OpenAI | Chat completions (JSON or SSE `stream: true`), multi-turn `tool_calls`, `think` / `reasoning_effort` control |
+| `POST /v1/completions` | OpenAI | Prompt completions (JSON or SSE streaming) |
 | `GET /api/tags` | Ollama | List available models |
+| `GET /api/ps` | Ollama | Active loaded model memory status |
 | `GET /api/version` | Ollama | Server version |
-| `GET /api/ps` | Ollama | Active model memory status |
-| `POST /api/show` | Ollama | Model metadata |
+| `POST /api/show` | Ollama | Model GGUF metadata & chat template |
 | `POST /api/generate` | Ollama | Text completion (streaming NDJSON or single response) |
-| `POST /api/chat` | Ollama | Chat completion (streaming NDJSON or single response) |
+| `POST /api/chat` | Ollama | Chat completion (streaming NDJSON or single response) + tool calls |
+| `POST /api/pull` | Ollama | Download GGUF model with streaming NDJSON progress |
+| `DELETE /api/delete` | Ollama | Delete model files (multi-shard aware) & refresh registry |
 
----
+### Server CLI Options
 
-### Usage with OpenAI Python / TypeScript SDK
+```text
+hypura serve [OPTIONS] [MODEL]
 
-You can use the official OpenAI SDK by pointing `base_url` to Hypura:
+Options:
+  -m, --model <MODEL>                  Optional initial model to pre-load (dynamic if omitted)
+      --host <HOST>                    Host to bind to [default: 127.0.0.1]
+  -p, --port <PORT>                    Port to bind to [default: 8080]
+  -c, --context <N>                    Default context length [aliases: --ctx-size] [default: 4096]
+      --models-dir <PATH>              Custom models directory to scan
+      --ollama-models <PATH>           Ollama models directory [default: ~/.ollama/models]
+      --idle-timeout <SECONDS>         Auto-unload model after idle seconds (0 to disable) [default: 0]
+      --kv-quant <TYPE>                KV cache quantization: f16, q8_0, or q4_0
+```
 
-#### Python
+### Usage with OpenAI Python SDK
+
 ```python
 from openai import OpenAI
 
 client = OpenAI(
-    base_url="http://127.0.0.1:8080/v1",
-    api_key="hypura", # Any string
+    base_url="http://127.0.0.1:6000/v1",
+    api_key="hypura",  # Any string
 )
 
 response = client.chat.completions.create(
-    model="default",
-    messages=[{"role": "user", "content": "Explain storage-tier inference in one paragraph."}],
+    model="Devstral-Small-2-24B-Instruct-2512-Q4_K_M",
+    messages=[{"role": "user", "content": "Write a thread-safe LRU cache in Rust."}],
     stream=True,
 )
 
@@ -164,94 +179,39 @@ for chunk in response:
 print()
 ```
 
-#### cURL (OpenAI Chat Completion with Streaming)
-```sh
-curl http://127.0.0.1:8080/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "default",
-    "messages": [{"role": "user", "content": "Hello, Hypura!"}],
-    "stream": true
-  }'
-```
+---
+
+## 🧠 How Storage-Tier Scheduling Works
+
+Hypura parses the GGUF header, profiles your hardware (Metal working set, Unified RAM, NVMe throughput), and solves a placement optimization assigning every tensor to the optimal tier:
+
+* **GPU (Metal)** — Norms, embeddings, attention layers, and resident weights (`recommendedMaxWorkingSetSize`).
+* **RAM** — Overflow layers accessed via zero-copy mmap, accelerated by Apple Accelerate BLAS (AMX) + CPU weight repacking.
+* **NVMe** — Oversized MoE experts or dense FFN tensors streamed via direct read-only I/O (`F_NOCACHE` + `pread`) through a dynamically-sized memory pool with prefetch lookahead.
 
 ---
 
-### Usage with OpenClaw
+## 🏗️ Architecture & Documentation
 
-Point OpenClaw at Hypura by setting the Ollama base URL in `~/.openclaw/openclaw.json`:
+Hypura is a Cargo workspace with two crates (`hypura` and `hypura-sys` wrapping vendored `vendor/llama.cpp`) plus a zero-dependency AppKit Swift menu bar launcher (`mac-app/HypuraMenuApp.swift`).
 
-```json
-{
-  "models": {
-    "providers": {
-      "ollama": {
-        "baseUrl": "http://127.0.0.1:8080",
-        "api": "ollama"
-      }
-    }
-  }
-}
-```
-
-Or via the CLI:
-
-```sh
-openclaw config set models.providers.ollama.baseUrl "http://127.0.0.1:8080"
-```
+| Module / Doc | Purpose |
+| :--- | :--- |
+| [`docs/PERFORMANCE_OPTIMIZATIONS.md`](docs/PERFORMANCE_OPTIMIZATIONS.md) | Deep dive into v0.2.9 speed optimizations, N-gram speculative decoding & 2026 benchmarks |
+| [`docs/MACOS_APP_AND_CLI_GUIDE.md`](docs/MACOS_APP_AND_CLI_GUIDE.md) | macOS Menu Bar App (`Hypura.app`), Settings, Log Window, DMG & Notarization guide |
+| [`CHANGELOG.md`](CHANGELOG.md) | Full release history |
+| `src/compute/inference.rs` | Inference engine, prefix KV reuse, state checkpoints, N-gram speculative decoding |
+| `src/compute/nvme_backend.rs` | Custom GGML buffer type, MoE expert / FFN streaming pool, neuron cache |
+| `src/scheduler/placement.rs` | LP + greedy tensor placement across GPU / RAM / NVMe tiers |
+| `src/model/pull.rs` | Ollama Registry, Hugging Face Tree API & resumable `curl` model downloader |
+| `src/server/chat.rs` & `streaming.rs` | Multi-architecture chat templates, tool-call parsers & SSE/NDJSON stream filter |
 
 ---
 
-### Server options
+## ❓ FAQ
 
-```
-hypura serve <MODEL> [OPTIONS]
+### Will Hypura wear out my SSD?
+**No.** Hypura only performs **read-only** `pread()` calls (`F_NOCACHE`) during inference — SSD wear is caused by write cycles, not reads. Normal inference writes zero bytes to your SSD.
 
-Options:
-  --host <HOST>        Host to bind to [default: 127.0.0.1]
-  --port <PORT>        Port to bind to [default: 8080]
-  --context <N>        Maximum context length [default: 4096]
-```
-
-## Architecture
-
-Hypura is a Cargo workspace with two crates:
-
-- **`hypura`** — Main binary and library. CLI in `src/main.rs`, all logic in `src/lib.rs` modules.
-- **`hypura-sys`** — FFI bindings to llama.cpp (vendored at `vendor/llama.cpp/`, built via CMake).
-
-### Key modules
-
-| Module | Purpose |
-|---|---|
-| `scheduler/placement.rs` | LP + greedy tensor placement across GPU/RAM/NVMe tiers |
-| `compute/inference.rs` | Inference engine: `generate_blocking`, `generate_with_nvme_scheduling`, server-oriented `load_model` / `generate_from_loaded` |
-| `compute/nvme_backend.rs` | Custom GGML buffer type, pool-based expert/FFN streaming, neuron cache, eval callback |
-| `server/routes.rs` | Axum HTTP handlers for Ollama-compatible API |
-| `profiler/` | Hardware detection (CPU, GPU, memory bandwidth, NVMe throughput) |
-| `cli/bench.rs` | A/B benchmark harness |
-| `model/tensor_role.rs` | Tensor classification for placement scoring (norms, attention, MoE experts) |
-
-## FAQ
-
-### Will this kill my SSD?
-
-No. **Hypura only reads from your SSD during inference — it never writes to it.**
-
-SSD wear is caused by write cycles (program/erase cycles on NAND flash cells). Reads do not degrade flash cells. Hypura's entire NVMe I/O path uses read-only `pread()` calls with `F_NOCACHE` to stream tensor weights from the GGUF file into RAM/GPU memory pools, where all computation happens. The SSD is used as cold storage, not as working memory.
-
-The only writes Hypura performs are negligible: benchmark result JSON files (~KB), co-activation statistics (~KB to `~/.hypura/`), and the one-time `hypura optimize` command if you choose to run it. Normal inference generates zero SSD writes.
-
-## Safety notes
-
-- `bench --baseline` is blocked when the model exceeds RAM minus 4 GB headroom. Use `--force` to override at your own risk.
-- Always start with `--max-tokens 10` on untested models.
-- Test models belong in `./test-models/` (not checked in).
-
-## License
-
-MIT
-
-## Ethics
-
-I feel morally obligated to say I did *not* write the code in this repository myself. This project is an exploration of using LLMs to carry out tasks based on my direction. The majority of prompts I used to get here were derived using the socratic method, genuine curiosity, and a hunch that NVMe supporting inference is underutilized despite being a (slow but) perfectly valid form of memory.
+### How do I disable speculative decoding for A/B testing?
+Run with `HYPURA_DISABLE_SPECULATIVE=1 hypura serve ...`.
