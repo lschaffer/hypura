@@ -1022,18 +1022,54 @@ pub fn generate_from_loaded(
         }
     }
 
-    // Process prompt (ensure prompt fits within effective context minus generation headroom)
-    let max_prompt_tokens = effective_ctx.saturating_sub(64) as usize;
-    let eval_tokens = if tokens.len() > max_prompt_tokens {
-        tracing::warn!(
-            "Prompt length ({} tokens) exceeds context limit ({}). Truncating prompt from the beginning...",
-            tokens.len(),
-            max_prompt_tokens
-        );
-        &tokens[tokens.len() - max_prompt_tokens..]
+    // Process prompt: reserve proper generation headroom (at least 512 tokens, up to
+    // sampling.max_tokens capped at 4096 and 25% of context) and preserve the leading
+    // system+tools prefix when truncating oversized prompts.
+    let active_ctx = loaded
+        .cached_session
+        .as_ref()
+        .map(|s| s.n_ctx)
+        .unwrap_or(effective_ctx);
+    let (max_prompt_tokens, reserved_gen_tokens) =
+        compute_prompt_budget(active_ctx, sampling.max_tokens);
+    let sys_prefix_tok_len = if tokens.len() > max_prompt_tokens {
+        find_system_prefix_char_end(prompt).and_then(|char_end| {
+            let sys_toks = loaded.model.tokenize(&prompt[..char_end], true, true);
+            if !sys_toks.is_empty() && tokens.starts_with(&sys_toks) {
+                Some(sys_toks.len())
+            } else {
+                None
+            }
+        })
     } else {
-        &tokens[..]
+        None
     };
+    let (eval_tokens_buf, preserved_sys_len, dropped_tokens) =
+        truncate_prompt_preserving_system(&tokens, sys_prefix_tok_len, max_prompt_tokens);
+    if dropped_tokens > 0 {
+        if preserved_sys_len > 0 {
+            tracing::warn!(
+                "Prompt length ({} tokens) exceeds context budget ({}, reserving {} tokens for generation in ctx={}). Preserving {} system/tools prefix tokens + {} most-recent tokens (dropped {} middle tokens).",
+                tokens.len(),
+                max_prompt_tokens,
+                reserved_gen_tokens,
+                active_ctx,
+                preserved_sys_len,
+                eval_tokens_buf.len().saturating_sub(preserved_sys_len),
+                dropped_tokens
+            );
+        } else {
+            tracing::warn!(
+                "Prompt length ({} tokens) exceeds context budget ({}, reserving {} tokens for generation in ctx={}). Truncating {} leading tokens...",
+                tokens.len(),
+                max_prompt_tokens,
+                reserved_gen_tokens,
+                active_ctx,
+                dropped_tokens
+            );
+        }
+    }
+    let eval_tokens: &[i32] = eval_tokens_buf.as_ref();
 
     let n_swa = loaded.model.n_swa();
 
@@ -1383,7 +1419,7 @@ pub fn generate_from_loaded(
         }
     }
     let prompt_ms = prompt_eval_override_ms.unwrap_or_else(|| prompt_start.elapsed().as_secs_f64() * 1000.0);
-    let effective_prompt_tokens = prompt_tokens_override.unwrap_or(prompt_len);
+    let effective_prompt_tokens = prompt_tokens_override.unwrap_or(eval_tokens.len() as u32);
     let prefill_tps = if prompt_ms > 0.0 {
         (tokens_to_decode as f64) / (prompt_ms / 1000.0)
     } else {
@@ -1528,6 +1564,14 @@ pub fn generate_from_loaded(
                     break;
                 };
                 let start_pos = session.tokens.len();
+                if start_pos >= session.n_ctx as usize {
+                    tracing::warn!(
+                        "Reached KV context capacity ({} tokens) after {} generated tokens; stopping generation cleanly",
+                        session.n_ctx,
+                        n_generated
+                    );
+                    break;
+                }
                 let remaining = (max_tokens - n_generated) as usize;
                 let kv_room = (session.n_ctx as usize).saturating_sub(start_pos + 1);
 
@@ -1695,6 +1739,47 @@ pub fn generate_from_loaded(
         prompt_eval_ms: prompt_ms,
         perf,
     })
+}
+
+/// Compute `(max_prompt_tokens, reserved_gen_tokens)` for a given context window
+/// and requested `max_tokens`. Reserves enough KV slots for generation (at least
+/// 512 tokens and up to 4096, capped at 25% of context so small contexts keep >=75%
+/// for the prompt).
+fn compute_prompt_budget(ctx_size: u32, requested_max_tokens: u32) -> (usize, u32) {
+    let max_reserve = (ctx_size / 4).max(64).min(ctx_size.saturating_sub(1));
+    let reserved_gen = requested_max_tokens.clamp(512, 4096).min(max_reserve);
+    let max_prompt = ctx_size.saturating_sub(reserved_gen).max(1) as usize;
+    (max_prompt, reserved_gen)
+}
+
+/// Truncate `tokens` to fit within `max_prompt_tokens`, preserving the leading
+/// system/tools prefix `[0..sys_len]` when available (as long as at least half the
+/// budget remains for the recent conversation) and dropping the oldest middle tokens
+/// instead of amputating system instructions and tool schemas.
+fn truncate_prompt_preserving_system<'a>(
+    tokens: &'a [i32],
+    sys_prefix_len: Option<usize>,
+    max_prompt_tokens: usize,
+) -> (std::borrow::Cow<'a, [i32]>, usize, usize) {
+    if tokens.len() <= max_prompt_tokens {
+        return (std::borrow::Cow::Borrowed(tokens), 0, 0);
+    }
+    let dropped = tokens.len() - max_prompt_tokens;
+    if let Some(sys_len) = sys_prefix_len {
+        if sys_len > 0 && sys_len <= max_prompt_tokens / 2 && sys_len < tokens.len() {
+            let tail_budget = max_prompt_tokens - sys_len;
+            let tail_start = tokens.len() - tail_budget;
+            let mut out = Vec::with_capacity(max_prompt_tokens);
+            out.extend_from_slice(&tokens[..sys_len]);
+            out.extend_from_slice(&tokens[tail_start..]);
+            return (std::borrow::Cow::Owned(out), sys_len, dropped);
+        }
+    }
+    (
+        std::borrow::Cow::Borrowed(&tokens[tokens.len() - max_prompt_tokens..]),
+        0,
+        dropped,
+    )
 }
 
 /// Prompt-Lookup N-gram Speculative Drafter (0 MB extra VRAM).
@@ -3162,5 +3247,40 @@ mod tests {
 
         // No match -> empty draft
         assert!(find_ngram_draft(&history, 999, 5).is_empty());
+    }
+
+    #[test]
+    fn test_compute_prompt_budget_reserves_proper_generation_headroom() {
+        // Default 512 max_tokens in 32k context -> reserves full 512 tokens
+        assert_eq!(compute_prompt_budget(32768, 512), (32256, 512));
+        // Large requested max_tokens (2048 / 8192) -> reserves up to 4096
+        assert_eq!(compute_prompt_budget(32768, 2048), (30720, 2048));
+        assert_eq!(compute_prompt_budget(65536, 8192), (61440, 4096));
+        // Small context (4096) caps generation reserve at 25% (1024)
+        assert_eq!(compute_prompt_budget(4096, 4096), (3072, 1024));
+    }
+
+    #[test]
+    fn test_truncate_prompt_preserving_system_drops_middle_turns() {
+        let tokens: Vec<i32> = (0..100).collect();
+
+        // Fits within budget -> borrowed unchanged
+        let (res, sys, dropped) = truncate_prompt_preserving_system(&tokens, Some(20), 100);
+        assert_eq!(res.as_ref(), tokens.as_slice());
+        assert_eq!((sys, dropped), (0, 0));
+
+        // Exceeds budget with system prefix (20 <= 60/2) -> keeps [0..20] + [60..100]
+        let (res, sys, dropped) = truncate_prompt_preserving_system(&tokens, Some(20), 60);
+        assert_eq!(sys, 20);
+        assert_eq!(dropped, 40);
+        assert_eq!(res.len(), 60);
+        assert_eq!(&res[..20], &(0..20).collect::<Vec<_>>()[..]);
+        assert_eq!(&res[20..], &(60..100).collect::<Vec<_>>()[..]);
+
+        // System prefix too huge (> 50% of budget) -> falls back to keeping recent tail
+        let (res, sys, dropped) = truncate_prompt_preserving_system(&tokens, Some(45), 60);
+        assert_eq!(sys, 0);
+        assert_eq!(dropped, 40);
+        assert_eq!(res.as_ref(), &(40..100).collect::<Vec<_>>()[..]);
     }
 }
