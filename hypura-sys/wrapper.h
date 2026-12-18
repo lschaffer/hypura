@@ -5,4 +5,6 @@
 #include "ggml-metal.h"
 #include "ggml-cpu.h"
 #include "gguf.h"
+#include "mtmd.h"
+#include "mtmd-helper.h"
 #include "hypura_buft.h"

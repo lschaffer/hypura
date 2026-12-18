@@ -45,7 +45,12 @@ impl TensorRole {
     ///   - `output.weight` → OutputHead
     pub fn from_name(name: &str) -> Self {
         let name_lower = name.to_ascii_lowercase();
-        if name_lower.contains("ngram") || name_lower.contains("ple_") || name_lower.contains("n_gram") {
+        if name_lower.contains("ngram")
+            || name_lower.contains("ple_")
+            || name_lower.contains("n_gram")
+            || name_lower.contains("per_layer_token_embd")
+            || name_lower.contains("engram")
+        {
             return Self::NgramEmbedding;
         }
         if name_lower.contains("mtp.") || name_lower.contains("mtp_") || name_lower.contains("multi_token") {
@@ -180,13 +185,17 @@ mod tests {
             TensorRole::from_name("blk.0.ffn_down_exps.weight"),
             TensorRole::MoeFusedExperts
         );
-        // N-gram / PLE sparse embedding tables (e.g. Qwen 3.8 Flash Next)
+        // N-gram / PLE sparse embedding tables (e.g. Qwen 3.8 Flash Next, Qwen 4, DeepSeek 4.1)
         assert_eq!(
             TensorRole::from_name("model.ngram_embeddings.weight"),
             TensorRole::NgramEmbedding
         );
         assert_eq!(
             TensorRole::from_name("token_embd.ple_embeddings"),
+            TensorRole::NgramEmbedding
+        );
+        assert_eq!(
+            TensorRole::from_name("per_layer_token_embd.weight"),
             TensorRole::NgramEmbedding
         );
         // Multi-Token Prediction (MTP) draft heads

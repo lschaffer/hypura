@@ -613,6 +613,48 @@ impl LlamaContext {
         Ok(())
     }
 
+    /// Persist sequence 0 KV/recurrent state and its token IDs directly to a disk file
+    /// via `llama_state_seq_save_file`. Returns the number of bytes written.
+    pub fn save_seq_state_file(&self, path: &Path, tokens: &[i32]) -> anyhow::Result<usize> {
+        let c_path = CString::new(path.to_str().ok_or_else(|| anyhow::anyhow!("Invalid path"))?)?;
+        let written = unsafe {
+            hypura_sys::llama_state_seq_save_file(
+                self.ptr,
+                c_path.as_ptr(),
+                0,
+                tokens.as_ptr(),
+                tokens.len(),
+            )
+        };
+        if written == 0 {
+            anyhow::bail!("llama_state_seq_save_file returned 0 bytes");
+        }
+        Ok(written)
+    }
+
+    /// Load sequence 0 KV/recurrent state from a disk file via `llama_state_seq_load_file`.
+    /// Returns the restored token IDs.
+    pub fn load_seq_state_file(&mut self, path: &Path, capacity: usize) -> anyhow::Result<Vec<i32>> {
+        let c_path = CString::new(path.to_str().ok_or_else(|| anyhow::anyhow!("Invalid path"))?)?;
+        let mut tokens_out = vec![0i32; capacity];
+        let mut n_tokens_out: usize = 0;
+        let read = unsafe {
+            hypura_sys::llama_state_seq_load_file(
+                self.ptr,
+                c_path.as_ptr(),
+                0,
+                tokens_out.as_mut_ptr(),
+                capacity,
+                &mut n_tokens_out,
+            )
+        };
+        if read == 0 {
+            anyhow::bail!("llama_state_seq_load_file failed");
+        }
+        tokens_out.truncate(n_tokens_out);
+        Ok(tokens_out)
+    }
+
     pub fn as_ptr(&self) -> *mut hypura_sys::llama_context {
         self.ptr
     }

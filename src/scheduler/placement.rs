@@ -190,6 +190,7 @@ fn compute_tier_capacities(
     let arch_lower = metadata.architecture.to_lowercase();
     let is_linear_attn_hybrid = arch_lower.contains("qwen35")
         || arch_lower.contains("qwen3next")
+        || arch_lower.contains("qwen4")
         || arch_lower.contains("nemotron_h")
         || arch_lower.contains("falcon-h1")
         || arch_lower.contains("granitehybrid")
@@ -375,20 +376,24 @@ fn try_expert_streaming_assign(
         .map(|t| t.size_bytes)
         .sum();
 
-    // Only use expert-streaming if: non-experts fit in memory AND experts would overflow.
-    // Also: expert buffer virtual allocation must fit in Metal's address space.
-    // On unified memory, Metal sees all process memory — a 30 GB posix_memalign buffer
-    // causes Metal OOM even if physical pages aren't committed. Cap expert buffer at
-    // (gpu_max - non_expert_bytes - 1 GB headroom) to stay within Metal limits.
+    // Only use expert-streaming if: non-experts fit on GPU/unified memory AND
+    // non-expert + expert tensors exceed GPU budget (or unified limit).
+    // Lazy-read PLE/Ngram tables (e.g. Qwen 4 `per_layer_token_embd.weight`, 13.1 GB) are
+    // excluded from `non_expert_bytes` because llama.cpp reads them lazily from disk (0 GB RAM).
     let total = non_expert_bytes + expert_bytes;
-    if non_expert_bytes > caps.unified_limit || total <= caps.unified_limit {
-        return None; // Either doesn't fit at all, or everything fits (use keep-resident)
+    let fits_all_on_gpu = total <= caps.gpu_bytes;
+    let has_lazy_ple = tensors
+        .iter()
+        .any(|t| matches!(t.role, TensorRole::NgramEmbedding));
+    if non_expert_bytes > caps.unified_limit
+        || fits_all_on_gpu
+        || (!has_lazy_ple && total <= caps.unified_limit)
+    {
+        return None; // Either doesn't fit at all, or everything fits without expert streaming
     }
 
-    // With the pool buffer, Metal only sees the small pool (~1 GB), not the full expert
+    // With the pool buffer, Metal only sees the small pool (~1.5 GB), not the full expert
     // tensor size. Check that non-expert tensors + pool overhead fit in GPU budget.
-    // Pool size is approximately 14 slots × largest fused tensor size.
-    // Conservative estimate: pool ≈ 1.5 GB.
     let estimated_pool: u64 = 3 * (1 << 30) / 2; // 1.5 GB
     if non_expert_bytes + estimated_pool > caps.gpu_bytes + GPU_RUNTIME_OVERHEAD {
         tracing::debug!(
@@ -403,7 +408,7 @@ fn try_expert_streaming_assign(
     let mut assignments = HashMap::new();
     let mut gpu_remaining = caps.gpu_bytes;
 
-    // Assign non-expert tensors to GPU/RAM by score (excluding sparse N-gram embeddings)
+    // Assign non-expert tensors to GPU/RAM by score (excluding sparse N-gram/PLE embeddings)
     let mut non_experts: Vec<&ScoredTensor> = tensors
         .iter()
         .filter(|t| !matches!(t.role, TensorRole::MoeFusedExperts | TensorRole::NgramEmbedding))
@@ -419,7 +424,7 @@ fn try_expert_streaming_assign(
         }
     }
 
-    // Sparse N-gram embedding tables (e.g. Qwen 3.8 Flash Next 51B table) stay in RAM/NVMe
+    // Sparse N-gram / lazy PLE embedding tables stay in RAM/disk tier (0 GB Metal GPU)
     for t in tensors
         .iter()
         .filter(|t| matches!(t.role, TensorRole::NgramEmbedding))
@@ -427,18 +432,65 @@ fn try_expert_streaming_assign(
         assignments.insert(t.name.clone(), StorageTier::Ram);
     }
 
-    // All expert tensors to NVMe
+    // Hybrid Metal + NVMe MoE placement:
+    // Group fused expert tensors by layer (ascending) and keep as many whole MoE layers
+    // resident directly on Metal GPU as fit within `gpu_remaining` minus a 2 GiB headroom
+    // buffer for the NVMe virtual pool's physical RAM cache + Metal compute workspace.
+    // Remaining MoE layers stream on-demand from NVMe.
+    let mut experts_by_layer: std::collections::BTreeMap<u32, Vec<&ScoredTensor>> =
+        std::collections::BTreeMap::new();
+    let mut unlayered_experts: Vec<&ScoredTensor> = Vec::new();
     for t in tensors
         .iter()
         .filter(|t| matches!(t.role, TensorRole::MoeFusedExperts))
     {
+        if let Some(l) = t.layer_index {
+            experts_by_layer.entry(l).or_default().push(t);
+        } else {
+            unlayered_experts.push(t);
+        }
+    }
+
+    let pool_headroom: u64 = 2 * (1 << 30); // 2.0 GiB reserved for NVMe pool cache & compute headroom
+    let mut gpu_expert_budget = gpu_remaining.saturating_sub(pool_headroom);
+    let mut gpu_expert_bytes: u64 = 0;
+    let mut gpu_expert_layers: usize = 0;
+    let mut nvme_expert_bytes: u64 = 0;
+    let mut nvme_expert_layers: usize = 0;
+
+    // Keep at least one layer on NVMe when in ExpertStreaming mode so the hybrid split is well-formed
+    let total_moe_layers = experts_by_layer.len();
+    for (_layer, layer_tensors) in experts_by_layer {
+        let layer_bytes: u64 = layer_tensors.iter().map(|t| t.size_bytes).sum();
+        let can_place_gpu =
+            layer_bytes <= gpu_expert_budget && gpu_expert_layers + 1 < total_moe_layers;
+        if can_place_gpu {
+            gpu_expert_budget -= layer_bytes;
+            gpu_expert_bytes += layer_bytes;
+            gpu_expert_layers += 1;
+            for t in layer_tensors {
+                assignments.insert(t.name.clone(), StorageTier::Gpu);
+            }
+        } else {
+            nvme_expert_bytes += layer_bytes;
+            nvme_expert_layers += 1;
+            for t in layer_tensors {
+                assignments.insert(t.name.clone(), StorageTier::Nvme);
+            }
+        }
+    }
+    for t in unlayered_experts {
+        nvme_expert_bytes += t.size_bytes;
         assignments.insert(t.name.clone(), StorageTier::Nvme);
     }
 
     tracing::info!(
-        "Expert-streaming: {:.1} GB non-expert resident, {:.1} GB expert on NVMe",
+        "Expert-streaming (hybrid): {:.1} GB non-expert + {:.1} GB experts ({} layers) on GPU, {:.1} GB experts ({} layers) on NVMe",
         non_expert_bytes as f64 / (1u64 << 30) as f64,
-        expert_bytes as f64 / (1u64 << 30) as f64,
+        gpu_expert_bytes as f64 / (1u64 << 30) as f64,
+        gpu_expert_layers,
+        nvme_expert_bytes as f64 / (1u64 << 30) as f64,
+        nvme_expert_layers,
     );
 
     Some(assignments)

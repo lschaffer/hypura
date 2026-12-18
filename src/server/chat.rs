@@ -368,10 +368,27 @@ fn format_qwen_chat_prompt(
         let is_coder_non_thinking = (hint_lower.contains("qwen3-coder") || hint_lower.contains("qwen3_coder"))
             && !hint_lower.contains("<think>");
 
+        let qwen4_effort_line: Option<&str> = if is_qwen4 {
+            if no_think {
+                Some("Reasoning effort is set to off.")
+            } else if hint_lower.contains("__hypura_effort_low__") {
+                Some("Reasoning effort is set to low.")
+            } else if hint_lower.contains("__hypura_effort_medium__") {
+                Some("Reasoning effort is set to medium.")
+            } else if hint_lower.contains("__hypura_effort_high__") {
+                Some("Reasoning effort is set to high.")
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
         if let Some(arr) = tools_slice {
             prompt.push_str("<|im_start|>system\n");
-            if is_qwen4 && no_think {
-                prompt.push_str("Reasoning effort is set to off.\n\n");
+            if let Some(eff_line) = qwen4_effort_line {
+                prompt.push_str(eff_line);
+                prompt.push_str("\n\n");
             }
             prompt.push_str("# Tools\n\nYou have access to the following functions:\n\n<tools>");
             for tool in arr {
@@ -395,13 +412,16 @@ fn format_qwen_chat_prompt(
             prompt.push_str("<|im_end|>\n");
         } else if let Some(sys) = base_system {
             prompt.push_str("<|im_start|>system\n");
-            if is_qwen4 && no_think {
-                prompt.push_str("Reasoning effort is set to off.\n\n");
+            if let Some(eff_line) = qwen4_effort_line {
+                prompt.push_str(eff_line);
+                prompt.push_str("\n\n");
             }
             prompt.push_str(sys);
             prompt.push_str("<|im_end|>\n");
-        } else if is_qwen4 && no_think {
-            prompt.push_str("<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n");
+        } else if let Some(eff_line) = qwen4_effort_line {
+            prompt.push_str("<|im_start|>system\n");
+            prompt.push_str(eff_line);
+            prompt.push_str("<|im_end|>\n");
         }
 
         let mut i = 0;

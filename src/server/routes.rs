@@ -39,6 +39,15 @@ pub fn router(state: Arc<AppState>) -> Router {
 
     Router::new()
         .route("/", get(health_handler))
+        // Hypura Telemetry, Lifecycle & Per-Model Profiles API
+        .route("/api/hypura/status", get(hypura_status_handler))
+        .route("/api/hypura/unload", post(hypura_unload_handler))
+        .route(
+            "/api/hypura/profiles",
+            get(hypura_list_profiles_handler)
+                .post(hypura_upsert_profile_handler)
+                .delete(hypura_delete_profile_handler),
+        )
         // Ollama API
         .route("/api/version", get(version_handler))
         .route("/api/tags", get(tags_handler))
@@ -297,6 +306,7 @@ async fn generate_handler(
             sampling: &sampling,
             token_tx,
             telemetry,
+            images: &[],
         };
         let result = crate::compute::inference::generate_from_loaded(&mut model, params);
         match result {
@@ -406,6 +416,7 @@ async fn chat_handler(
             sampling: &sampling,
             token_tx,
             telemetry,
+            images: &[],
         };
         let result = crate::compute::inference::generate_from_loaded(&mut model, params);
         match result {
@@ -654,8 +665,28 @@ async fn v1_chat_completions_handler(
     // Convert OpenAIChatMessage to internal ChatMessage while resolving tool_call_id -> function name
     let mut id_to_tool_name = std::collections::HashMap::<String, String>::new();
     let no_think_flag = req.is_thinking_disabled();
+    let profile_effort = {
+        let manager = state.manager.lock().unwrap();
+        manager
+            .profile_for(&model_name)
+            .and_then(|p| p.reasoning_effort)
+    };
+    let effective_effort = req
+        .reasoning_effort
+        .clone()
+        .or(profile_effort)
+        .map(|s| s.to_ascii_lowercase());
+    let effective_no_think = no_think_flag
+        || matches!(
+            effective_effort.as_deref(),
+            Some("off") | Some("none") | Some("disabled") | Some("0")
+        );
+    let media_marker = crate::compute::vision::VisionContext::default_marker();
     let mut internal_messages = Vec::with_capacity(req.messages.len());
+    let mut raw_image_urls: Vec<String> = Vec::new();
     for m in req.messages {
+        let (msg_text, msg_imgs) = m.extract_text_and_images(media_marker);
+        raw_image_urls.extend(msg_imgs);
         let converted_calls = m.tool_calls.map(|tcs| {
             tcs.into_iter()
                 .map(|tc| {
@@ -679,11 +710,30 @@ async fn v1_chat_completions_handler(
         });
         internal_messages.push(ChatMessage {
             role: m.role,
-            content: m.content.unwrap_or_default(),
+            content: msg_text,
             tool_calls: converted_calls,
             tool_call_id: m.tool_call_id,
             tool_name: resolved_tool_name,
         });
+    }
+
+    let mut decoded_images: Vec<Vec<u8>> = Vec::with_capacity(raw_image_urls.len());
+    for img_url in &raw_image_urls {
+        match crate::compute::vision::decode_image_url(img_url) {
+            Ok(bytes) => decoded_images.push(bytes),
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({
+                        "error": {
+                            "message": format!("Invalid image_url: {e}"),
+                            "type": "invalid_request_error"
+                        }
+                    })),
+                )
+                    .into_response();
+            }
+        }
     }
 
     let (token_tx, token_rx) = mpsc::unbounded_channel();
@@ -699,6 +749,7 @@ async fn v1_chat_completions_handler(
     let arch = info.architecture.clone();
     let model_req_name = req.model.clone();
     let active_model_name = model_name.clone();
+    let manager_for_perf = state.manager.clone();
 
     tokio::task::spawn_blocking(move || {
         let mut model = loaded.lock().unwrap();
@@ -707,8 +758,21 @@ async fn v1_chat_completions_handler(
             return;
         }
         let tmpl = model.model.chat_template().unwrap_or_default();
-        let no_think_hint = if no_think_flag { " __hypura_no_think__" } else { "" };
-        let full_hint = format!("{} {} {} {}{}", arch, active_model_name, model_req_name, tmpl, no_think_hint);
+        let no_think_hint = if effective_no_think {
+            " __hypura_no_think__"
+        } else {
+            ""
+        };
+        let effort_hint = match effective_effort.as_deref() {
+            Some("low") => " __hypura_effort_low__",
+            Some("medium") => " __hypura_effort_medium__",
+            Some("high") => " __hypura_effort_high__",
+            _ => "",
+        };
+        let full_hint = format!(
+            "{} {} {} {}{}{}",
+            arch, active_model_name, model_req_name, tmpl, no_think_hint, effort_hint
+        );
         let prompt = format_chat_prompt(&internal_messages, req_tools.as_ref(), Some(&full_hint));
         if !is_streaming && prompt.len() > 12000 {
             let estimated_tokens = prompt.len() / 4;
@@ -731,10 +795,19 @@ async fn v1_chat_completions_handler(
             sampling: &sampling,
             token_tx,
             telemetry,
+            images: &decoded_images,
         };
         let result = crate::compute::inference::generate_from_loaded(&mut model, params);
         match result {
             Ok(gen_result) => {
+                let prefill_tps = if gen_result.prompt_eval_ms > 0.0 {
+                    gen_result.prompt_tokens as f64 / (gen_result.prompt_eval_ms / 1000.0)
+                } else {
+                    0.0
+                };
+                if let Ok(mut mgr) = manager_for_perf.try_lock() {
+                    mgr.record_perf(gen_result.tok_per_sec_avg, prefill_tps);
+                }
                 let _ = result_tx.send(gen_result);
             }
             Err(e) => {
@@ -887,6 +960,7 @@ async fn v1_completions_handler(
             sampling: &sampling,
             token_tx,
             telemetry,
+            images: &[],
         };
         let result = crate::compute::inference::generate_from_loaded(&mut model, params);
         match result {
@@ -956,4 +1030,134 @@ fn uuid_simple() -> String {
         .unwrap_or_default()
         .as_nanos();
     format!("{:x}", nanos)
+}
+
+async fn hypura_status_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let (disk_kv_entries, disk_kv_bytes) = crate::cache::disk_kv::DiskKvCache::default_cache().stats();
+    let mgr = state.manager.lock().unwrap();
+    let last_tok_per_sec = mgr.last_gen_tok_per_sec;
+    let last_prefill_tok_per_sec = mgr.last_prefill_tok_per_sec;
+    if let Some(ref active) = mgr.active_model {
+        let (expert_hit_rate, vision_enabled) = active
+            .loaded
+            .try_lock()
+            .ok()
+            .map(|l| {
+                (
+                    l.prefetch_state.as_ref().map(|p| p.expert_cache_hit_rate()),
+                    l.vision.is_some(),
+                )
+            })
+            .unwrap_or((None, false));
+        Json(serde_json::json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "loaded_model": active.name,
+            "architecture": active.gguf_info.architecture,
+            "inference_mode": active.inference_mode,
+            "context_size": active.context_size,
+            "n_gpu_layers": active.n_gpu_layers,
+            "gpu_bytes": active.gpu_bytes,
+            "ram_bytes": active.ram_bytes,
+            "nvme_bytes": active.nvme_bytes,
+            "expert_cache_hit_rate": expert_hit_rate,
+            "last_tok_per_sec": last_tok_per_sec,
+            "last_prefill_tok_per_sec": last_prefill_tok_per_sec,
+            "idle_seconds": active.last_used.elapsed().as_secs(),
+            "disk_kv_entries": disk_kv_entries,
+            "disk_kv_bytes": disk_kv_bytes,
+            "vision_enabled": vision_enabled,
+        }))
+    } else {
+        Json(serde_json::json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "loaded_model": serde_json::Value::Null,
+            "architecture": serde_json::Value::Null,
+            "inference_mode": serde_json::Value::Null,
+            "context_size": mgr.default_context,
+            "n_gpu_layers": 0,
+            "gpu_bytes": 0,
+            "ram_bytes": 0,
+            "nvme_bytes": 0,
+            "expert_cache_hit_rate": serde_json::Value::Null,
+            "last_tok_per_sec": last_tok_per_sec,
+            "last_prefill_tok_per_sec": last_prefill_tok_per_sec,
+            "idle_seconds": 0,
+            "disk_kv_entries": disk_kv_entries,
+            "disk_kv_bytes": disk_kv_bytes,
+            "vision_enabled": false,
+        }))
+    }
+}
+
+async fn hypura_unload_handler(State(state): State<Arc<AppState>>) -> Response {
+    let mut mgr = state.manager.lock().unwrap();
+    match mgr.unload_active() {
+        Ok(unloaded) => Json(serde_json::json!({"unloaded": unloaded})).into_response(),
+        Err(msg) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({"error": msg, "unloaded": false})),
+        )
+            .into_response(),
+    }
+}
+
+async fn hypura_list_profiles_handler(
+    State(state): State<Arc<AppState>>,
+) -> Json<serde_json::Value> {
+    let mgr = state.manager.lock().unwrap();
+    Json(serde_json::json!({ "profiles": mgr.profiles.all() }))
+}
+
+#[derive(serde::Deserialize)]
+struct UpsertProfileRequest {
+    model: String,
+    #[serde(default)]
+    context_size: Option<u32>,
+    #[serde(default)]
+    kv_quant: Option<String>,
+    #[serde(default)]
+    reasoning_effort: Option<String>,
+    #[serde(default)]
+    mmproj_path: Option<String>,
+}
+
+async fn hypura_upsert_profile_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UpsertProfileRequest>,
+) -> Response {
+    let mut mgr = state.manager.lock().unwrap();
+    let profile = crate::server::profiles::ModelProfile {
+        context_size: req.context_size,
+        kv_quant: req.kv_quant,
+        reasoning_effort: req.reasoning_effort,
+        mmproj_path: req.mmproj_path,
+    };
+    match mgr.profiles.upsert(req.model.clone(), profile) {
+        Ok(()) => Json(serde_json::json!({ "status": "saved", "model": req.model })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct DeleteProfileRequest {
+    model: String,
+}
+
+async fn hypura_delete_profile_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<DeleteProfileRequest>,
+) -> Response {
+    let mut mgr = state.manager.lock().unwrap();
+    match mgr.profiles.remove(&req.model) {
+        Ok(removed) => Json(serde_json::json!({ "removed": removed })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
 }

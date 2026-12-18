@@ -65,6 +65,8 @@ struct IoCompletion {
     layer_idx: u32,
     /// Whether to update LayerStatus::Loaded on completion.
     update_status: bool,
+    /// Optional `(layer_idx, expert_id)` pairs to clear from `inflight_experts` on completion.
+    completed_experts: Vec<(u32, u32)>,
 }
 
 /// Multi-threaded I/O pool for NVMe reads. Manages worker threads,
@@ -208,6 +210,13 @@ fn io_worker(
                 status.insert(task.completion.layer_idx, LayerStatus::Loaded);
                 state.layer_notify.notify_all();
             }
+            if !task.completion.completed_experts.is_empty() {
+                let mut inflight = state.inflight_experts.lock().unwrap();
+                for key in &task.completion.completed_experts {
+                    inflight.remove(key);
+                }
+                state.inflight_notify.notify_all();
+            }
         }
     }
 }
@@ -345,6 +354,12 @@ pub struct PrefetchState {
     pub dense_ffn_lookahead: u32,
     /// Pool buffer for expert-streaming (slot allocator + pool base).
     pub expert_pool: Mutex<Option<ExpertPool>>,
+    /// True when every NVMe MoE layer has permanent dedicated virtual slots (enables race-free async prefetch).
+    pub dedicated_virtual_slots: AtomicBool,
+    /// `(layer_idx, expert_id)` pairs currently being prefetched asynchronously into virtual slots.
+    pub inflight_experts: Mutex<std::collections::HashSet<(u32, u32)>>,
+    /// Notifies foreground compute when an in-flight async expert prefetch completes.
+    pub inflight_notify: Condvar,
     /// Captured ggml_tensor* pointers for fused expert tensors (for data pointer rewriting).
     pub fused_tensor_ptrs: HashMap<String, *mut hypura_sys::ggml_tensor>,
 
@@ -460,6 +475,7 @@ impl PrefetchState {
             remaining: AtomicUsize::new(task_regions.len()),
             layer_idx,
             update_status: true,
+            completed_experts: Vec::new(),
         });
 
         let pool = self.io_pool.lock().unwrap();
@@ -547,6 +563,7 @@ impl PrefetchState {
             remaining: AtomicUsize::new(task_regions.len()),
             layer_idx,
             update_status: false,
+            completed_experts: Vec::new(),
         });
 
         let pool = self.io_pool.lock().unwrap();
@@ -807,8 +824,10 @@ impl PrefetchState {
         };
 
         if !needs_load {
+            // Wait if any requested expert is currently being populated by an async prefetch worker
+            self.wait_for_inflight_experts(layer_idx, expert_ids);
             // Even cache hits need tensor->data rewriting in pool mode
-            if use_pool {
+            if use_pool && !self.dedicated_virtual_slots.load(Ordering::Relaxed) {
                 self.rewrite_tensor_ptrs_for_layer(layer_idx);
             }
             if tracing_on {
@@ -822,6 +841,7 @@ impl PrefetchState {
         if use_pool {
             // Pool mode: allocate slots, rewrite tensor->data, pread into pool
             self.load_experts_pooled(layer_idx, expert_ids);
+            self.wait_for_inflight_experts(layer_idx, expert_ids);
         } else {
             // Standard mode: pread into the main buffer at fixed offsets
             {
@@ -840,6 +860,241 @@ impl PrefetchState {
             self.trace
                 .record(TraceEvent::LayerStall { layer: layer_idx, wait_ms });
         }
+    }
+
+    /// Pre-allocate permanent dedicated virtual slots for every NVMe MoE layer and bind
+    /// each fused tensor's `data` pointer once at load time. Enables race-free background
+    /// co-activation prefetching into future layers' virtual slots.
+    pub fn preallocate_virtual_pool_slots(&self) {
+        let mut pool_guard = self.expert_pool.lock().unwrap();
+        let Some(pool) = pool_guard.as_mut() else {
+            return;
+        };
+        let total_needed: usize = self.expert_layouts.values().map(|v| v.len()).sum();
+        if total_needed == 0 || pool.num_slots < total_needed {
+            return;
+        }
+        let pool_base = pool.pool_base;
+        for &layer_idx in &self.sorted_nvme_layers {
+            if let Some(layouts) = self.expert_layouts.get(&layer_idx) {
+                let (slot_offsets, _) = pool.allocate_layer(layer_idx, layouts.len());
+                for (i, layout) in layouts.iter().enumerate() {
+                    if let Some(&tensor_ptr) = self.fused_tensor_ptrs.get(&layout.tensor_name) {
+                        if !tensor_ptr.is_null() {
+                            unsafe {
+                                (*tensor_ptr).data = pool_base.add(slot_offsets[i]) as *mut c_void;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.dedicated_virtual_slots.store(true, Ordering::Release);
+        tracing::info!(
+            "Pre-allocated {} permanent virtual pool slots across {} NVMe MoE layers (async co-activation prefetch enabled)",
+            total_needed,
+            self.expert_layouts.len(),
+        );
+    }
+
+    /// Block until no `(layer_idx, eid)` in `expert_ids` is still being filled by an async prefetch worker.
+    fn wait_for_inflight_experts(&self, layer_idx: u32, expert_ids: &[u32]) {
+        if !self.dedicated_virtual_slots.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut inflight = self.inflight_experts.lock().unwrap();
+        while expert_ids.iter().any(|&eid| inflight.contains(&(layer_idx, eid))) {
+            inflight = self.inflight_notify.wait(inflight).unwrap();
+        }
+    }
+
+    /// Non-blocking speculative prefetch of predicted experts into a future layer's
+    /// dedicated virtual pool slots so NVMe reads overlap with current layer compute.
+    pub fn prefetch_experts_pooled(&self, layer_idx: u32, expert_ids: &[u32]) {
+        if expert_ids.is_empty() || !self.dedicated_virtual_slots.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(layouts) = self.expert_layouts.get(&layer_idx) else {
+            return;
+        };
+        let (pool_base, pool_slot_size, slot_offsets) = {
+            let pool_guard = self.expert_pool.lock().unwrap();
+            let Some(pool) = pool_guard.as_ref() else {
+                return;
+            };
+            let Some(slots) = pool.layer_slots.get(&layer_idx) else {
+                return;
+            };
+            (
+                pool.pool_base,
+                pool.slot_size,
+                slots.iter().map(|&s| s * pool.slot_size).collect::<Vec<_>>(),
+            )
+        };
+        if slot_offsets.len() < layouts.len() {
+            return;
+        }
+
+        let mut submitted_experts: Vec<(u32, u32)> = Vec::new();
+        let mut evicted_experts: Vec<(u32, u32, ExpertTensorType)> = Vec::new();
+        let mut task_regions: Vec<Vec<(usize, usize, u64)>> = Vec::new();
+        {
+            let mut inflight = self.inflight_experts.lock().unwrap();
+            let mut cache = self.neuron_cache.lock().unwrap();
+            let mut new_eids: Vec<u32> = Vec::new();
+            for &eid in expert_ids {
+                if inflight.contains(&(layer_idx, eid)) {
+                    continue;
+                }
+                let already_cached = layouts.iter().all(|l| {
+                    let tt = ExpertTensorType::from_name(&l.tensor_name)
+                        .unwrap_or(ExpertTensorType::Gate);
+                    cache.is_loaded(layer_idx, eid, tt)
+                });
+                if !already_cached {
+                    inflight.insert((layer_idx, eid));
+                    submitted_experts.push((layer_idx, eid));
+                    new_eids.push(eid);
+                }
+            }
+            if new_eids.is_empty() {
+                return;
+            }
+            for (i, layout) in layouts.iter().enumerate() {
+                let tt = ExpertTensorType::from_name(&layout.tensor_name)
+                    .unwrap_or(ExpertTensorType::Gate);
+                let mut raw_regions: Vec<(usize, usize, u64)> = Vec::new();
+                for &eid in &new_eids {
+                    if eid >= layout.num_experts || cache.is_loaded(layer_idx, eid, tt) {
+                        continue;
+                    }
+                    let mapped_eid = layout
+                        .expert_permutation
+                        .as_ref()
+                        .and_then(|p| p.get(eid as usize).copied())
+                        .unwrap_or(eid);
+                    let pool_dest =
+                        slot_offsets[i] + (mapped_eid as usize) * layout.expert_stride;
+                    raw_regions.push((
+                        pool_dest,
+                        layout.expert_stride,
+                        layout.expert_file_offset(eid),
+                    ));
+                    if let Some(ev) = cache.mark_loaded(layer_idx, eid, tt) {
+                        evicted_experts.push(ev);
+                    }
+                }
+                if !raw_regions.is_empty() {
+                    raw_regions.sort_unstable_by_key(|r| r.2);
+                    let mut coalesced: Vec<(usize, usize, u64)> =
+                        Vec::with_capacity(raw_regions.len());
+                    for (dst, sz, foff) in raw_regions {
+                        if let Some(last) = coalesced.last_mut() {
+                            if last.0 + last.1 == dst && last.2 + last.1 as u64 == foff {
+                                last.1 += sz;
+                                continue;
+                            }
+                        }
+                        coalesced.push((dst, sz, foff));
+                    }
+                    task_regions.push(coalesced);
+                }
+            }
+        }
+
+        if task_regions.is_empty() {
+            let mut inflight = self.inflight_experts.lock().unwrap();
+            for key in &submitted_experts {
+                inflight.remove(key);
+            }
+            self.inflight_notify.notify_all();
+            return;
+        }
+
+        if !evicted_experts.is_empty() {
+            let cur_layer = self.current_layer.load(Ordering::Relaxed);
+            let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) as usize }.max(4096);
+            let pool = self.expert_pool.lock().unwrap();
+            if let Some(ref pool) = *pool {
+                for (ev_l, ev_e, ev_t) in evicted_experts {
+                    if ev_l == layer_idx || (cur_layer >= 0 && ev_l == cur_layer as u32) {
+                        continue;
+                    }
+                    let (Some(ev_slots), Some(ev_layouts)) =
+                        (pool.layer_slots.get(&ev_l), self.expert_layouts.get(&ev_l))
+                    else {
+                        continue;
+                    };
+                    for (idx, ev_layout) in ev_layouts.iter().enumerate() {
+                        if idx < ev_slots.len()
+                            && ExpertTensorType::from_name(&ev_layout.tensor_name) == Some(ev_t)
+                        {
+                            let mapped_ev_e = ev_layout
+                                .expert_permutation
+                                .as_ref()
+                                .and_then(|p| p.get(ev_e as usize).copied())
+                                .unwrap_or(ev_e);
+                            let start = pool_base as usize
+                                + ev_slots[idx] * pool_slot_size
+                                + (mapped_ev_e as usize) * ev_layout.expert_stride;
+                            let end = start + ev_layout.expert_stride;
+                            let aligned_start = (start + page_size - 1) & !(page_size - 1);
+                            let aligned_end = end & !(page_size - 1);
+                            if aligned_end > aligned_start {
+                                unsafe {
+                                    libc::madvise(
+                                        aligned_start as *mut c_void,
+                                        aligned_end - aligned_start,
+                                        libc::MADV_FREE,
+                                    );
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        let completion = Arc::new(IoCompletion {
+            remaining: AtomicUsize::new(task_regions.len()),
+            layer_idx,
+            update_status: false,
+            completed_experts: submitted_experts.clone(),
+        });
+
+        let pool_lock = self.io_pool.lock().unwrap();
+        if let Some(ref io_pool) = *pool_lock {
+            if let Some(ref tx) = io_pool.tx {
+                for regions in task_regions {
+                    let _ = tx.send(IoPoolTask {
+                        regions,
+                        base: pool_base,
+                        completion: completion.clone(),
+                    });
+                }
+                return;
+            }
+        }
+        drop(pool_lock);
+        let mut inflight = self.inflight_experts.lock().unwrap();
+        for key in &submitted_experts {
+            inflight.remove(key);
+        }
+        self.inflight_notify.notify_all();
+    }
+
+    /// Return the next NVMe MoE layer strictly after `layer_idx`, if any.
+    pub fn next_nvme_moe_layer(&self, layer_idx: u32) -> Option<u32> {
+        self.sorted_nvme_layers
+            .iter()
+            .copied()
+            .find(|&l| l > layer_idx && self.expert_layouts.contains_key(&l))
+    }
+
+    /// Return current expert neuron cache hit rate in `[0.0, 1.0]`.
+    pub fn expert_cache_hit_rate(&self) -> f64 {
+        self.neuron_cache.lock().unwrap().hit_rate()
     }
 
     /// Configure the neuron cache physical RAM capacity for demand-paged virtual expert pools.
@@ -1014,6 +1269,7 @@ impl PrefetchState {
             remaining: AtomicUsize::new(task_regions.len()),
             layer_idx,
             update_status: true,
+            completed_experts: Vec::new(),
         });
 
         {
@@ -1158,6 +1414,7 @@ impl PrefetchState {
             remaining: AtomicUsize::new(task_regions.len()),
             layer_idx,
             update_status: true,
+            completed_experts: Vec::new(),
         });
 
         let pool = self.io_pool.lock().unwrap();
@@ -1243,6 +1500,7 @@ impl PrefetchState {
             remaining: AtomicUsize::new(task_regions.len()),
             layer_idx,
             update_status: true,
+            completed_experts: Vec::new(),
         });
 
         {
@@ -1320,6 +1578,7 @@ impl PrefetchState {
             remaining: AtomicUsize::new(task_regions.len()),
             layer_idx,
             update_status: true,
+            completed_experts: Vec::new(),
         });
 
         let pool_lock = self.io_pool.lock().unwrap();
@@ -1428,6 +1687,7 @@ impl PrefetchState {
                 remaining: AtomicUsize::new(all_regions.len()),
                 layer_idx: sentinel_layer,
                 update_status: true,
+                completed_experts: Vec::new(),
             });
 
             {
@@ -2192,6 +2452,9 @@ impl HypuraBuftController {
             dense_ffn_layouts,
             dense_ffn_lookahead: 3, // default, updated after pool activation
             expert_pool: Mutex::new(None),
+            dedicated_virtual_slots: AtomicBool::new(false),
+            inflight_experts: Mutex::new(std::collections::HashSet::new()),
+            inflight_notify: Condvar::new(),
             fused_tensor_ptrs: HashMap::new(),
             resident_ffn_layers: std::collections::HashSet::new(),
             resident_ffn_base: std::ptr::null_mut(),
@@ -2715,22 +2978,39 @@ fn eval_callback_expert_streaming_node(
         }
         // Post-compute: read router top-K IDs and immediately load active experts into pool
         let expert_ids = intercept_router_output(state, tensor, layer_idx);
+        state.current_layer.store(layer_idx as i32, Ordering::Relaxed);
         if !expert_ids.is_empty() {
             state.ensure_experts_loaded(layer_idx, &expert_ids);
             state.co_activation.lock().unwrap().record(layer_idx, &expert_ids);
-            let mut prev_exp = state.prev_layer_experts.lock().unwrap();
-            if let Some((prev_l, ref prev_e)) = *prev_exp {
-                state
-                    .co_activation
-                    .lock()
-                    .unwrap()
-                    .record_cross_layer(prev_l, prev_e, &expert_ids);
+            {
+                let mut prev_exp = state.prev_layer_experts.lock().unwrap();
+                if let Some((prev_l, ref prev_e)) = *prev_exp {
+                    state
+                        .co_activation
+                        .lock()
+                        .unwrap()
+                        .record_cross_layer(prev_l, prev_e, &expert_ids);
+                }
+                *prev_exp = Some((layer_idx, expert_ids.clone()));
             }
-            *prev_exp = Some((layer_idx, expert_ids));
+            // Async co-activation prefetch for the next NVMe MoE layer while this layer computes
+            if let Some(next_layer) = state.next_nvme_moe_layer(layer_idx) {
+                let k = (state.num_experts_used as usize).clamp(2, 8);
+                let predicted = {
+                    let co_act = state.co_activation.lock().unwrap();
+                    if co_act.has_data() {
+                        co_act.predict_next_layer(layer_idx, &expert_ids, k)
+                    } else {
+                        Vec::new()
+                    }
+                };
+                if !predicted.is_empty() {
+                    state.prefetch_experts_pooled(next_layer, &predicted);
+                }
+            }
         } else {
             state.load_all_experts_pooled(layer_idx);
         }
-        state.current_layer.store(layer_idx as i32, Ordering::Relaxed);
         return true;
     }
 

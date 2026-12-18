@@ -18,10 +18,11 @@
 
 ## ✨ What's New (Fork Highlights)
 
-* **Native macOS Menu Bar App (`Hypura.app` & Notarized `.dmg`)**: Quiet menu bar daemon (`⚡`), native AppKit Settings (`Cmd+,`), **Live Server Activity Log Window (`Cmd+L`)**, automatic CLI symlink (`~/.local/bin/hypura`), and Apple Developer ID notarization scripts.
-* **Lossless N-gram Speculative Decoding & Speed Engine (v0.2.9)**: Up to **33.1 tok/s** on dense 24B coding models (`Devstral-Small-2-24B`) on a 24 GB Mac mini M4 Pro — **2.08× faster** than standard decode with bit-for-bit identical output and zero extra memory. See **[docs/PERFORMANCE_OPTIMIZATIONS.md](docs/PERFORMANCE_OPTIMIZATIONS.md)**.
-* **Full Model Management (`pull` / `rm` / `list`)**: Pull GGUF models directly from the **Ollama Registry** (`registry.ollama.ai`), **Hugging Face** (`owner/repo:quant` with live tree API auto-matching), direct URLs, or built-in aliases — plus automatic zero-config discovery of existing `~/.ollama/models`.
-* **Up-to-date `llama.cpp` Backend (`51831d47d`)**: Supports modern 2026 quantizations (`NVFP4`, `MXFP4`, `Q2_0`, `Q1_0`, `TQ1_0`, `TQ2_0`, `F8_E4M3`), multi-shard split GGUFs, Apple Accelerate BLAS (`AMX`), and latest architectures.
+* **Native macOS Menu Bar App (`Hypura.app` & Notarized `.dmg`)**: Quiet menu bar daemon (`⚡`), **Live Dashboard & Model Manager (`Cmd+D`)** (real-time `tok/s`, GPU/RAM/NVMe placement bars, one-click Unload, Pull/Delete models, and Per-Model Profiles), Settings (`Cmd+,`), **Live Server Activity Log Window (`Cmd+L`)**, automatic CLI symlink (`~/.local/bin/hypura`), and Apple Developer ID notarization scripts.
+* **Hybrid Metal+NVMe MoE & Async Co-Activation Prefetching (v0.3.0)**: Keeps hot MoE layers directly on Metal GPU while streaming overflow layers from permanent demand-paged virtual slots with background co-activation prefetching — running **`Qwen4-35B-A3B` (33.59 GiB / 56.4B params)** at **`13.8 tok/s`** on a 24 GB Mac mini M4 Pro with zero OOM.
+* **Persistent Disk KV Prefix Cache & Lossless N-gram Speculative Decoding**: Saves large 3K–16K agentic system+tools prefixes to `~/.hypura/kv_cache/` for sub-second restore across restarts/model switches, and delivers up to **33.1 tok/s** (**2.08× faster**) on dense 24B coding models (`Devstral-Small-2-24B`) plus hybrid/streaming speculative support. See **[docs/PERFORMANCE_OPTIMIZATIONS.md](docs/PERFORMANCE_OPTIMIZATIONS.md)**.
+* **Multimodal Vision (`libmtmd` / `image_url`) & Full Model Management**: Auto-discovers `mmproj*.gguf` projectors for OpenAI `image_url` (`data:image/...;base64,...` / `file://...`) requests, plus `pull`/`rm`/`list` across Ollama Registry, Hugging Face Tree API, and `~/.ollama/models`.
+* **Up-to-date `llama.cpp` Backend (`e1c548b6b`)**: Native `qwen4` / `qwen4exp`, `libmtmd` vision, modern 2026 quantizations (`NVFP4`, `MXFP4`, `Q2_0`, `Q1_0`, `TQ1_0`, `TQ2_0`, `F8_E4M3`), multi-shard split GGUFs, and Apple Accelerate BLAS (`AMX`).
 
 ---
 
@@ -33,6 +34,7 @@
 | :--- | :--- | :---: | :--- | :---: | :---: | :--- |
 | **`lklimek/gemma4-text:26b-a4b-it-qat`** | 4B / 26B MoE | 13.4 GB | Full Metal | **35–55 tok/s** | `32768` (`q8_0`) | Best speed + multi-tool balance |
 | **`Devstral-Small-2-24B-Instruct-2512`** | 24B Dense | 14.3 GB | Full Metal + N-gram Spec | **33.1 tok/s** *(15.9 base)* | `16384`–`32768` (`q8_0`) | **2.08× coding speedup** (66% n-gram accept, 0 MB extra VRAM) |
+| **`Qwen 4 35B-A3B` (`qwen4-35b-a3b-q4_k_m`)** | 3B / 56.4B MoE+PLE | 33.6 GB | Hybrid Metal+NVMe (22L GPU / 18L NVMe) | **13.8 tok/s** *(11.6 prefill)* | `16384` (`q8_0`) | 13.1 GB lazy PLE (`0 GB` RAM) + async co-activation prefetch |
 | **`Qwen 3.8 27B` (`qwen3.8:27b`)** | 27B Hybrid SSM | 15.7 GB | Full Metal | **14–17 tok/s** | `16384`–`32768` (`q8_0`) | Top dense coding quality; tiny hybrid KV cache |
 | **`Ministral 3 14B` / `Qwen 3 14B`** | 14B Dense | 8.5 GB | Full Metal + N-gram Spec | **25–45 tok/s** | `32768`–`65536` (`q8_0`) | Huge context headroom for large repos |
 | *`Inkling 2 Mini` (`inkling2_loop`)* | *5.4B / 26B Looped* | *15.5 GB* | *Requires 32 GB+ RAM* | *Partial CPU on 24 GB* | *`16384` (32 GB+ Mac)* | *48 looped layers + F16 KV exceeds 24 GB GPU limit* |

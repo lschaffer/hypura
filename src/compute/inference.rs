@@ -5,6 +5,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
+use crate::cache::disk_kv::{find_system_prefix_char_end, DiskKvCache, MIN_DISK_KV_TOKENS};
 use crate::compute::ffi::*;
 use crate::compute::nvme_backend::{
     build_override_patterns, eval_callback, HypuraBuftController, LayerStatus, PrefetchState,
@@ -86,8 +87,10 @@ pub struct LoadedModel {
     pub kv_quantization: Option<crate::scheduler::types::KvQuantization>,
     // NVMe scheduling state (None when all tensors fit in GPU+RAM)
     _controller: Option<Box<HypuraBuftController>>,
-    prefetch_state: Option<Arc<PrefetchState>>,
+    pub prefetch_state: Option<Arc<PrefetchState>>,
     _keep_resident: bool,
+    /// Optional multimodal vision projector (`libmtmd` / `mmproj*.gguf`).
+    pub vision: Option<crate::compute::vision::VisionContext>,
 }
 
 /// Strategy for loading a non-NVMe model onto Metal + CPU without over-wiring unified memory.
@@ -329,7 +332,8 @@ unsafe impl Send for LoadedModel {}
 
 impl Drop for LoadedModel {
     fn drop(&mut self) {
-        // Free LlamaContext before stopping the NVMe I/O pool or freeing LlamaModel
+        // Free vision projector & LlamaContext before stopping the NVMe I/O pool or freeing LlamaModel
+        self.vision = None;
         self.cached_session = None;
         if let Some(ref state) = self.prefetch_state {
             state.stop_io_pool();
@@ -343,6 +347,8 @@ pub struct GenerateFromLoadedParams<'a> {
     pub sampling: &'a SamplingParams,
     pub token_tx: mpsc::UnboundedSender<GeneratedToken>,
     pub telemetry: Arc<TelemetryEmitter>,
+    /// Optional raw encoded image buffers (PNG/JPEG/etc.) matching `<__media__>` markers in `prompt`.
+    pub images: &'a [Vec<u8>],
 }
 
 /// Load a model once for repeated generation (server use case).
@@ -391,6 +397,7 @@ pub fn load_model(
             _controller: None,
             prefetch_state: None,
             _keep_resident: false,
+            vision: None,
         });
     }
 
@@ -517,6 +524,7 @@ pub fn load_model(
             let tensor_ptrs = controller.take_tensor_ptrs();
             let state_mut = unsafe { &mut *(Arc::as_ptr(&prefetch_state) as *mut PrefetchState) };
             state_mut.fused_tensor_ptrs = tensor_ptrs;
+            prefetch_state.preallocate_virtual_pool_slots();
             prefetch_state
                 .expert_streaming
                 .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -601,6 +609,7 @@ pub fn load_model(
         _controller: Some(controller),
         prefetch_state: Some(prefetch_state),
         _keep_resident: keep_resident,
+        vision: None,
     })
 }
 
@@ -912,6 +921,7 @@ pub fn generate_from_loaded(
         sampling,
         token_tx,
         telemetry,
+        images,
     } = params;
 
     if token_tx.is_closed() {
@@ -1012,9 +1022,41 @@ pub fn generate_from_loaded(
 
     let n_swa = loaded.model.n_swa();
 
+    let mut prompt_eval_override_ms: Option<f64> = None;
+    let mut prompt_tokens_override: Option<u32> = None;
+
+    // Multimodal vision evaluation path when images are present (`libmtmd` + `mmproj*.gguf`)
+    if !images.is_empty() {
+        let Some(ref mut vis) = loaded.vision else {
+            anyhow::bail!(
+                "Image input received, but no multimodal projector (mmproj*.gguf) was found next to '{}' (or configured in ~/.hypura/profiles.json).",
+                loaded.model_name
+            );
+        };
+        let mm_start = Instant::now();
+        let session = loaded.cached_session.as_mut().unwrap();
+        session.ctx.clear_memory();
+        session.tokens.clear();
+        session.checkpoints.clear();
+        let new_n_past =
+            vis.eval_multimodal_prompt(&mut session.ctx, prompt, images, n_batch as i32)?;
+        // Record placeholder token slots so `session.tokens.len()` matches KV position
+        session.tokens.resize(new_n_past.max(0) as usize, 0);
+        prompt_eval_override_ms = Some(mm_start.elapsed().as_secs_f64() * 1000.0);
+        prompt_tokens_override = Some(new_n_past.max(0) as u32);
+        tracing::info!(
+            "Multimodal prompt evaluated ({} image(s), {} total positions in {:.2}s)",
+            images.len(),
+            new_n_past,
+            mm_start.elapsed().as_secs_f64()
+        );
+    }
+
     // Reuse longest valid common token prefix already present in KV memory,
     // leaving at least 1 token to decode so logits are freshly computed for sampling.
-    let mut reused_len = {
+    let mut reused_len = if prompt_eval_override_ms.is_some() {
+        eval_tokens.len()
+    } else {
         let session = loaded.cached_session.as_mut().unwrap();
         let common_len = session
             .tokens
@@ -1071,6 +1113,105 @@ pub fn generate_from_loaded(
         }
     }
 
+    // If live KV memory and in-memory checkpoints did not match (e.g. cold start, server
+    // restart, idle unload, or model switch), check persistent disk KV prefix cache
+    // (`~/.hypura/kv_cache/`).
+    let disk_kv_cache = if DiskKvCache::is_enabled() {
+        Some(DiskKvCache::default_cache())
+    } else {
+        None
+    };
+    let kv_quant_label = format!("{:?}", loaded.kv_quantization);
+    let exact_disk_prefix_only = {
+        let session = loaded.cached_session.as_ref().unwrap();
+        n_swa > 0 || !session.ctx.can_shift_memory()
+    };
+
+    if reused_len == 0 && eval_tokens.len() > MIN_DISK_KV_TOKENS {
+        if let Some(ref dcache) = disk_kv_cache {
+            let session = loaded.cached_session.as_mut().unwrap();
+            if let Some(hit) = dcache.find_best_prefix(
+                &loaded.model_name,
+                session.n_ctx,
+                &kv_quant_label,
+                eval_tokens,
+                exact_disk_prefix_only,
+            ) {
+                let restore_start = Instant::now();
+                session.ctx.clear_memory();
+                match session
+                    .ctx
+                    .load_seq_state_file(&hit.kv_path, session.n_ctx as usize)
+                {
+                    Ok(restored_tokens) => {
+                        let valid_common = restored_tokens
+                            .iter()
+                            .zip(eval_tokens.iter())
+                            .take_while(|(a, b)| a == b)
+                            .count()
+                            .min(eval_tokens.len().saturating_sub(1));
+                        let kept = if exact_disk_prefix_only {
+                            if valid_common == restored_tokens.len() {
+                                valid_common
+                            } else {
+                                session.ctx.clear_memory();
+                                0
+                            }
+                        } else if valid_common < restored_tokens.len() {
+                            session.ctx.trim_kv_to_prefix(valid_common, n_swa)
+                        } else {
+                            valid_common
+                        };
+                        if kept >= MIN_DISK_KV_TOKENS {
+                            session.tokens = eval_tokens[..kept].to_vec();
+                            reused_len = kept;
+                            tracing::info!(
+                                "Restored persistent disk KV cache: reused {}/{} prefix tokens in {:.0}ms ({})",
+                                reused_len,
+                                eval_tokens.len(),
+                                restore_start.elapsed().as_secs_f64() * 1000.0,
+                                hit.kv_path.display()
+                            );
+                        } else {
+                            session.ctx.clear_memory();
+                            session.tokens.clear();
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            "Failed to load disk KV cache {}: {e}; prefilling from scratch",
+                            hit.kv_path.display()
+                        );
+                        session.ctx.clear_memory();
+                        session.tokens.clear();
+                    }
+                }
+            }
+        }
+    }
+
+    // Detect reusable system+tools prefix boundary so we can persist a clean disk KV
+    // checkpoint right after system/tool definitions before the per-request user message.
+    let sys_prefix_split: Option<usize> = if disk_kv_cache.is_some()
+        && eval_tokens.len() >= MIN_DISK_KV_TOKENS + 16
+    {
+        find_system_prefix_char_end(prompt).and_then(|char_end| {
+            let sys_toks = loaded.model.tokenize(&prompt[..char_end], true, true);
+            let slen = sys_toks.len();
+            if slen >= MIN_DISK_KV_TOKENS
+                && slen > reused_len
+                && slen + 16 < eval_tokens.len()
+                && eval_tokens.starts_with(&sys_toks)
+            {
+                Some(slen)
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
+
     let tokens_to_decode = eval_tokens.len().saturating_sub(reused_len);
     let session_n_ctx = loaded.cached_session.as_ref().map(|s| s.n_ctx).unwrap_or(effective_ctx);
     tracing::info!(
@@ -1088,33 +1229,69 @@ pub fn generate_from_loaded(
     let prompt_start = Instant::now();
     let batch_size = n_batch as usize;
     let mut prefill_err: Option<anyhow::Error> = None;
-    {
+    if prompt_eval_override_ms.is_none() {
         let session = loaded.cached_session.as_mut().unwrap();
         let mut decoded_so_far = 0usize;
-        for chunk in eval_tokens[reused_len..].chunks(batch_size) {
-            if token_tx.is_closed() {
-                tracing::info!("Client disconnected during prompt prefill; aborting generation");
-                anyhow::bail!("Generation cancelled: client disconnected");
+        let mut decode_range = |sess: &mut CachedSession, range: &[i32]| -> Result<(), anyhow::Error> {
+            for chunk in range.chunks(batch_size) {
+                if token_tx.is_closed() {
+                    tracing::info!("Client disconnected during prompt prefill; aborting generation");
+                    anyhow::bail!("Generation cancelled: client disconnected");
+                }
+                let chunk_start = Instant::now();
+                sess.ctx.decode(chunk)?;
+                sess.tokens.extend_from_slice(chunk);
+                decoded_so_far += chunk.len();
+                if tokens_to_decode > batch_size {
+                    let chunk_secs = chunk_start.elapsed().as_secs_f64().max(1e-6);
+                    let total_secs = prompt_start.elapsed().as_secs_f64().max(1e-6);
+                    tracing::info!(
+                        "Prefill progress: {}/{} tokens (chunk {:.1} tok/s, avg {:.1} tok/s, {:.1}s elapsed)",
+                        decoded_so_far,
+                        tokens_to_decode,
+                        chunk.len() as f64 / chunk_secs,
+                        decoded_so_far as f64 / total_secs,
+                        total_secs
+                    );
+                }
             }
-            let chunk_start = Instant::now();
-            if let Err(e) = session.ctx.decode(chunk) {
+            Ok(())
+        };
+
+        if let Some(split_pos) = sys_prefix_split {
+            if let Err(e) = decode_range(session, &eval_tokens[reused_len..split_pos]) {
                 prefill_err = Some(e);
-                break;
+            } else {
+                if let Some(ref dcache) = disk_kv_cache {
+                    let sys_slice = &eval_tokens[..split_pos];
+                    let _ = dcache.save_prefix(
+                        &loaded.model_name,
+                        session.n_ctx,
+                        &kv_quant_label,
+                        sys_slice,
+                        |p| session.ctx.save_seq_state_file(p, sys_slice),
+                    );
+                }
+                if let Err(e) = decode_range(session, &eval_tokens[split_pos..]) {
+                    prefill_err = Some(e);
+                }
             }
-            session.tokens.extend_from_slice(chunk);
-            decoded_so_far += chunk.len();
-            if tokens_to_decode > batch_size {
-                let chunk_secs = chunk_start.elapsed().as_secs_f64().max(1e-6);
-                let total_secs = prompt_start.elapsed().as_secs_f64().max(1e-6);
-                tracing::info!(
-                    "Prefill progress: {}/{} tokens (chunk {:.1} tok/s, avg {:.1} tok/s, {:.1}s elapsed)",
-                    decoded_so_far,
-                    tokens_to_decode,
-                    chunk.len() as f64 / chunk_secs,
-                    decoded_so_far as f64 / total_secs,
-                    total_secs
-                );
-            }
+        } else if let Err(e) = decode_range(session, &eval_tokens[reused_len..]) {
+            prefill_err = Some(e);
+        }
+    }
+
+    // Persist full prompt prefix to disk KV cache for instant multi-turn recovery across restarts
+    if prefill_err.is_none() && tokens_to_decode >= MIN_DISK_KV_TOKENS {
+        if let Some(ref dcache) = disk_kv_cache {
+            let session = loaded.cached_session.as_ref().unwrap();
+            let _ = dcache.save_prefix(
+                &loaded.model_name,
+                session.n_ctx,
+                &kv_quant_label,
+                eval_tokens,
+                |p| session.ctx.save_seq_state_file(p, eval_tokens),
+            );
         }
     }
 
@@ -1190,7 +1367,8 @@ pub fn generate_from_loaded(
             return Err(first_err);
         }
     }
-    let prompt_ms = prompt_start.elapsed().as_secs_f64() * 1000.0;
+    let prompt_ms = prompt_eval_override_ms.unwrap_or_else(|| prompt_start.elapsed().as_secs_f64() * 1000.0);
+    let effective_prompt_tokens = prompt_tokens_override.unwrap_or(prompt_len);
     let prefill_tps = if prompt_ms > 0.0 {
         (tokens_to_decode as f64) / (prompt_ms / 1000.0)
     } else {
@@ -1223,13 +1401,24 @@ pub fn generate_from_loaded(
     let mut decode_err: Option<anyhow::Error> = None;
 
     const MAX_NGRAM_DRAFT: usize = 5;
-    let speculative_enabled = loaded.all_layers_on_gpu
-        && n_swa <= 0
-        && std::env::var_os("HYPURA_DISABLE_SPECULATIVE").is_none()
+    const MAX_HYBRID_SPEC_STATE_BYTES: usize = 256 * 1024 * 1024; // 256 MiB snapshot cap
+    let spec_allowed = std::env::var_os("HYPURA_DISABLE_SPECULATIVE").is_none();
+    let can_in_place_trim = n_swa <= 0
         && loaded
             .cached_session
             .as_ref()
             .map_or(false, |s| s.ctx.can_shift_memory());
+    let can_hybrid_snapshot = !can_in_place_trim
+        && loaded
+            .cached_session
+            .as_ref()
+            .map_or(false, |s| {
+                let sz = s.ctx.state_size();
+                sz > 0 && sz <= MAX_HYBRID_SPEC_STATE_BYTES
+            });
+    let speculative_enabled =
+        spec_allowed && images.is_empty() && (can_in_place_trim || can_hybrid_snapshot);
+    let min_draft_len: usize = if can_in_place_trim { 2 } else { 3 };
 
     {
         let session = loaded.cached_session.as_mut().unwrap();
@@ -1328,15 +1517,39 @@ pub fn generate_from_loaded(
                 let kv_room = (session.n_ctx as usize).saturating_sub(start_pos + 1);
 
                 // Attempt prompt-lookup n-gram speculative batch verification when enabled
-                let draft = if speculative_enabled && remaining >= 3 && kv_room >= 3 {
+                let draft = if speculative_enabled
+                    && remaining >= min_draft_len + 1
+                    && kv_room >= min_draft_len + 1
+                {
                     let max_d = MAX_NGRAM_DRAFT.min(remaining - 1).min(kv_room - 1);
                     find_ngram_draft(&session.tokens, tok, max_d)
                 } else {
                     Vec::new()
                 };
 
-                if draft.len() >= 2 {
+                if draft.len() >= min_draft_len {
                     let k = draft.len();
+                    let hybrid_pre_state = if !can_in_place_trim {
+                        session.ctx.save_state_to_memory().ok()
+                    } else {
+                        None
+                    };
+                    if !can_in_place_trim && hybrid_pre_state.is_none() {
+                        // Fall back to standard single-token decode if snapshot unavailable
+                        if let Err(e) = session.ctx.decode(&[tok]) {
+                            decode_err = Some(e);
+                            break;
+                        }
+                        session.tokens.push(tok);
+                        let next_tok = sampler.sample(&mut session.ctx, -1);
+                        if emit_and_check_stop(next_tok, &mut n_generated) {
+                            stopped = true;
+                        } else {
+                            pending_token = Some(next_tok);
+                        }
+                        continue;
+                    }
+
                     spec_drafted += k as u32;
                     let mut verify_batch = Vec::with_capacity(k + 1);
                     verify_batch.push(tok);
@@ -1353,17 +1566,37 @@ pub fn generate_from_loaded(
                     session.tokens.push(tok);
 
                     let mut all_matched = true;
+                    let mut accepted_in_batch: Vec<i32> = vec![tok];
                     for (i, &draft_tok) in draft.iter().enumerate() {
                         let sampled = sampler.sample(&mut session.ctx, i as i32);
                         let should_stop = emit_and_check_stop(sampled, &mut n_generated);
                         if sampled == draft_tok && !should_stop {
                             // Draft accepted — already decoded at `start_pos + 1 + i`
                             session.tokens.push(sampled);
+                            accepted_in_batch.push(sampled);
                             spec_accepted += 1;
                         } else {
-                            // Reject remaining draft KV slots `[session.tokens.len(), inf)`
-                            let kept = session.ctx.trim_kv_to_prefix(session.tokens.len(), 0);
-                            session.tokens.truncate(kept);
+                            // Roll back rejected draft KV/recurrent slots
+                            if can_in_place_trim {
+                                let kept = session.ctx.trim_kv_to_prefix(session.tokens.len(), 0);
+                                session.tokens.truncate(kept);
+                            } else if let Some(ref pre_bytes) = hybrid_pre_state {
+                                if !should_stop {
+                                    session.ctx.clear_memory();
+                                    if let Err(e) = session.ctx.load_state_from_memory(pre_bytes) {
+                                        decode_err = Some(e);
+                                        stopped = true;
+                                        break;
+                                    }
+                                    // Replay ONLY the accepted tokens `[tok, d0, ..., d_{i-1}]`
+                                    // so recurrent/DeltaNet state matches exact prefix position.
+                                    if let Err(e) = session.ctx.decode(&accepted_in_batch) {
+                                        decode_err = Some(e);
+                                        stopped = true;
+                                        break;
+                                    }
+                                }
+                            }
                             all_matched = false;
                             if should_stop {
                                 stopped = true;
@@ -1442,7 +1675,7 @@ pub fn generate_from_loaded(
     Ok(GenerationResult {
         text: generated_text,
         tokens_generated: n_generated,
-        prompt_tokens: prompt_len,
+        prompt_tokens: effective_prompt_tokens,
         tok_per_sec_avg: avg_tps,
         prompt_eval_ms: prompt_ms,
         perf,
@@ -1619,9 +1852,13 @@ pub fn gpu_layers_from_placement(
 
             // In streaming modes, NVMe-streamed tensors go to the Hypura pool buffer,
             // not Metal shared buffers — don't count them for GPU budget/NVMe cutoff.
+            // Hybrid ExpertStreaming keeps GPU-assigned MoE experts on Metal while
+            // overriding only NVMe-assigned experts to Hypura_NVMe.
             if expert_streaming {
                 let role = TensorRole::from_name(&t.name);
-                if matches!(role, TensorRole::MoeFusedExperts) {
+                if matches!(role, TensorRole::MoeFusedExperts)
+                    && plan.tier_assignments.get(&t.name) == Some(&StorageTier::Nvme)
+                {
                     continue;
                 }
             }
@@ -1656,7 +1893,10 @@ pub fn gpu_layers_from_placement(
     let non_layer_gpu_size: u64 = gguf
         .tensors
         .iter()
-        .filter(|t| t.layer_index.is_none())
+        .filter(|t| {
+            t.layer_index.is_none()
+                && !matches!(TensorRole::from_name(&t.name), TensorRole::NgramEmbedding)
+        })
         .map(|t| t.size_bytes)
         .sum();
 
@@ -1836,6 +2076,7 @@ pub fn generate_with_nvme_scheduling(
                 sampling: &config.sampling,
                 token_tx,
                 telemetry,
+                images: &[],
             },
         );
     }
@@ -2030,6 +2271,7 @@ pub fn generate_with_nvme_scheduling(
             &mut *(Arc::as_ptr(&prefetch_state) as *mut PrefetchState)
         };
         state_mut.fused_tensor_ptrs = tensor_ptrs;
+        prefetch_state.preallocate_virtual_pool_slots();
 
         prefetch_state
             .expert_streaming

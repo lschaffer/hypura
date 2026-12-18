@@ -4,6 +4,38 @@ All notable changes to the **Hypura** project are documented in this file.
 
 ---
 
+## [0.3.0] - 2026-12-18
+
+### 🚀 Hybrid Metal+NVMe MoE (13.8 tok/s Qwen 4), Async Prefetch, Disk KV Cache, Dashboard UI & Multimodal Vision
+
+#### 1. Hybrid Metal + NVMe MoE Placement for Lazy-PLE Models (`src/model/tensor_role.rs`, `src/scheduler/placement.rs`, `src/compute/inference.rs`)
+* Classified `per_layer_token_embd.weight` (Qwen 4) and `engram` (DeepSeek 4.1) lazy-read tables as `TensorRole::NgramEmbedding` (`0 GB` resident Metal/RAM footprint instead of double-counting 13.1 GB as RAM) and added `qwen4` to `compute_tier_capacities` linear-attention hybrid KV budgeting.
+* Upgraded `try_expert_streaming_assign` to keep as many whole MoE layers as fit directly on **Metal GPU** (with a 2 GiB safety margin) while streaming only the remaining layers from NVMe.
+* On **`Qwen4-35B-A3B-Q4_K_M` (33.59 GiB / 56.4B params on M4 Pro 24 GB)**: **22 MoE layers (`9.9 GB`) + all 41 attention/DeltaNet layers (`1.8 GB`) = `11.7 GB` on Metal GPU**, with only **18 active layers (`8.7 GB`)** streaming from NVMe!
+
+#### 2. Async Co-Activation Prefetching in Permanent Virtual Pool Mode (`src/compute/nvme_backend.rs`, `src/compute/inference.rs`)
+* Added `preallocate_virtual_pool_slots()` to bind permanent virtual slots for every NVMe MoE layer upfront (eliminating cross-layer slot eviction races), plus `prefetch_experts_pooled()` and `inflight_experts` deduplication so layer `L+1`'s predicted experts stream asynchronously from NVMe while layer `L` computes.
+* **Verified Qwen 4 Benchmark (M4 Pro 24 GB)**:
+  * **Prefill (50 tok):** `5.2 → 11.6 tok/s` (**2.23× faster**)
+  * **Generation (64 tok avg):** `5.9 → 13.8 tok/s` (**2.34× faster** than v0.2.10, **10.6× faster** than v0.2.9!)
+
+#### 3. Persistent Disk KV / Prompt Prefix Cache (`src/cache/disk_kv.rs`, `src/compute/ffi.rs`, `src/compute/inference.rs`)
+* Added `DiskKvCache` (`~/.hypura/kv_cache/`, 8 GiB LRU budget, `<40 KB` `.tok` sidecars for `<0.1 ms` prefix lookup) backed by `llama_state_seq_save_file` / `llama_state_seq_load_file`.
+* Automatically detects reusable **system + tool-schema prefix boundaries** (ChatML, Mistral `[AVAILABLE_TOOLS]`, Gemma 4, Inkling 2) so 3K–16K agentic prompts restore in `<1 s` across server restarts, idle unloads, and model switches (opt-out via `HYPURA_DISABLE_DISK_KV=1`).
+
+#### 4. Extended Lossless N-gram Speculative Decoding (`src/compute/inference.rs`)
+* Extended Prompt-Lookup N-gram Speculative Decoding beyond full-GPU pure-attention models to also support **partial-offload / streaming pure-attention models** (in-place KV trim) and **hybrid recurrent/DeltaNet/SWA models** (state-snapshot rollback with accepted-prefix replay, capped at 256 MiB state size).
+
+#### 5. Live Dashboard UI, Model Manager & Per-Model Profiles (`src/server/profiles.rs`, `src/server/manager.rs`, `src/server/routes.rs`, `mac-app/HypuraMenuApp.swift`)
+* Added persistent per-model defaults at `~/.hypura/profiles.json` (`context_size`, `kv_quant`, `reasoning_effort`, `mmproj_path`) and REST endpoints: `GET /api/hypura/status`, `POST /api/hypura/unload`, `GET/POST/DELETE /api/hypura/profiles`.
+* Added a native AppKit **Dashboard & Models (`⌘D`)** window in `Hypura.app`: live `tok/s` & prefill speed, GPU / RAM / NVMe memory placement bars, expert cache hit rate, disk KV cache stats, one-click **Unload**, **Pull / Delete** model manager, and per-model profile editor.
+
+#### 6. Multimodal Vision Support (`libmtmd` / OpenAI `image_url`) (`hypura-sys/build.rs`, `src/compute/vision.rs`, `src/server/openai_types.rs`, `src/server/routes.rs`)
+* Built and statically linked `llama.cpp`'s `libmtmd` (`LLAMA_BUILD_MTMD=ON`) with native PNG/JPEG/GIF/BMP/TGA/PNM decoding (Wuffs).
+* Auto-discovers sibling `mmproj*.gguf` projectors (or explicit `mmproj_path` in `~/.hypura/profiles.json`) and supports OpenAI multimodal content arrays (`{"type": "image_url", "image_url": {"url": "data:image/...;base64,..." | "file://..."}}`) on `/v1/chat/completions`.
+
+---
+
 ## [0.2.10] - 2026-12-17
 
 ### 🚀 Qwen 4 (`qwen4exp`) Support & 4.5× Faster Large-MoE Expert Streaming

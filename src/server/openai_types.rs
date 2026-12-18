@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Deserialize)]
 pub struct OpenAIChatCompletionRequest {
     pub model: String,
-    pub messages: Vec<OpenAIChatMessage>,
+    pub messages: Vec<OpenAIRequestMessage>,
     #[serde(default)]
     pub stream: bool,
     #[serde(default)]
@@ -65,6 +65,78 @@ impl OpenAIChatCompletionRequest {
             }
         }
         None
+    }
+}
+
+/// Inbound OpenAI chat message supporting both string `content` and multimodal
+/// content arrays (`[{"type": "text", ...}, {"type": "image_url", "image_url": {"url": ...}}]`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct OpenAIRequestMessage {
+    pub role: String,
+    #[serde(default)]
+    pub content: Option<serde_json::Value>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub tool_calls: Option<Vec<OpenAIToolCall>>,
+    #[serde(default)]
+    pub tool_call_id: Option<String>,
+}
+
+impl OpenAIRequestMessage {
+    /// Extract plain text (with `media_marker` inserted for each image part) and raw image URLs.
+    pub fn extract_text_and_images(&self, media_marker: &str) -> (String, Vec<String>) {
+        let Some(ref val) = self.content else {
+            return (String::new(), Vec::new());
+        };
+        match val {
+            serde_json::Value::Null => (String::new(), Vec::new()),
+            serde_json::Value::String(s) => (s.clone(), Vec::new()),
+            serde_json::Value::Array(parts) => {
+                let mut joined = String::new();
+                let mut images = Vec::new();
+                for part in parts {
+                    match part {
+                        serde_json::Value::String(s) => joined.push_str(s),
+                        serde_json::Value::Object(map) => {
+                            let part_type = map
+                                .get("type")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            if part_type == "image_url" || part_type == "input_image" {
+                                let url = map.get("image_url").and_then(|v| {
+                                    v.as_str()
+                                        .map(String::from)
+                                        .or_else(|| v.get("url").and_then(|u| u.as_str()).map(String::from))
+                                });
+                                if let Some(u) = url {
+                                    if !joined.is_empty() && !joined.ends_with('\n') {
+                                        joined.push('\n');
+                                    }
+                                    joined.push_str(media_marker);
+                                    images.push(u);
+                                }
+                            } else if let Some(text) = map
+                                .get("text")
+                                .or_else(|| map.get("content"))
+                                .and_then(|v| v.as_str())
+                            {
+                                if !joined.is_empty()
+                                    && !joined.ends_with('\n')
+                                    && !text.starts_with('\n')
+                                {
+                                    joined.push('\n');
+                                }
+                                joined.push_str(text);
+                            }
+                        }
+                        other => joined.push_str(&other.to_string()),
+                    }
+                }
+                (joined, images)
+            }
+            other => (other.to_string(), Vec::new()),
+        }
     }
 }
 
@@ -285,4 +357,25 @@ pub struct OpenAIUsage {
     pub prompt_tokens: u32,
     pub completion_tokens: u32,
     pub total_tokens: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_extract_multimodal_text_and_images() {
+        let json = serde_json::json!({
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "Describe this screenshot:"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0K"}},
+                {"type": "text", "text": "Be brief."}
+            ]
+        });
+        let msg: OpenAIRequestMessage = serde_json::from_value(json).unwrap();
+        let (text, imgs) = msg.extract_text_and_images("<__media__>");
+        assert_eq!(text, "Describe this screenshot:\n<__media__>\nBe brief.");
+        assert_eq!(imgs, vec!["data:image/png;base64,iVBORw0K"]);
+    }
 }

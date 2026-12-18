@@ -117,6 +117,33 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var lastLogOffset: UInt64 = 0
     var autoScrollCheckbox: NSButton?
 
+    // Dashboard & Models window UI
+    var dashboardWindow: NSWindow?
+    var dashTimer: Timer?
+    var dashModelLabel: NSTextField?
+    var dashModeLabel: NSTextField?
+    var dashSpeedLabel: NSTextField?
+    var dashGpuBar: NSProgressIndicator?
+    var dashGpuLabel: NSTextField?
+    var dashRamBar: NSProgressIndicator?
+    var dashRamLabel: NSTextField?
+    var dashNvmeBar: NSProgressIndicator?
+    var dashNvmeLabel: NSTextField?
+    var dashCacheLabel: NSTextField?
+    var dashUnloadBtn: NSButton?
+    var modelsPopup: NSPopUpButton?
+    var modelsListSummary: NSTextField?
+    var pullField: NSTextField?
+    var pullStatusLabel: NSTextField?
+    var pullProgressBar: NSProgressIndicator?
+    var profileCtxPopup: NSPopUpButton?
+    var profileKvPopup: NSPopUpButton?
+    var profileEffortPopup: NSPopUpButton?
+    var profileStatusLabel: NSTextField?
+    var loadedModelMenuSummary: String?
+    var cachedModelsList: [[String: Any]] = []
+    var cachedProfiles: [String: [String: Any]] = [:]
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory) // Menu bar agent app (no Dock icon)
 
@@ -293,7 +320,17 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.isEnabled = false
         menu.addItem(statusItem)
 
+        if let summary = loadedModelMenuSummary, !summary.isEmpty {
+            let modelMenuItem = NSMenuItem(title: summary, action: nil, keyEquivalent: "")
+            modelMenuItem.isEnabled = false
+            menu.addItem(modelMenuItem)
+        }
+
         menu.addItem(NSMenuItem.separator())
+
+        let dashItem = NSMenuItem(title: "Dashboard & Models...", action: #selector(openDashboardWindow), keyEquivalent: "d")
+        dashItem.target = self
+        menu.addItem(dashItem)
 
         let settingsItem = NSMenuItem(title: "Settings...", action: #selector(openSettings), keyEquivalent: ",")
         settingsItem.target = self
@@ -726,6 +763,509 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             FileManager.default.createFile(atPath: path, contents: nil)
         }
         NSWorkspace.shared.open(URL(fileURLWithPath: path))
+    }
+
+    @objc func openDashboardWindow() {
+        if let window = dashboardWindow {
+            refreshDashboardStatus()
+            refreshModelsAndProfiles()
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 620, height: 470),
+            styleMask: [.titled, .closable, .miniaturizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "Hypura Dashboard & Models"
+        window.center()
+        window.isReleasedWhenClosed = false
+
+        let tabView = NSTabView(frame: NSRect(x: 12, y: 12, width: 596, height: 446))
+
+        // ===== TAB 1: LIVE DASHBOARD =====
+        let dashTab = NSTabViewItem(identifier: "dashboard")
+        dashTab.label = "Live Dashboard"
+        let dv = NSView(frame: NSRect(x: 0, y: 0, width: 580, height: 400))
+
+        let modelLbl = NSTextField(labelWithString: "Active Model: (none loaded)")
+        modelLbl.frame = NSRect(x: 16, y: 356, width: 410, height: 24)
+        modelLbl.font = NSFont.boldSystemFont(ofSize: 15)
+        dv.addSubview(modelLbl)
+        self.dashModelLabel = modelLbl
+
+        let unloadBtn = NSButton(title: "Unload Model", target: self, action: #selector(unloadModelAction))
+        unloadBtn.frame = NSRect(x: 440, y: 353, width: 124, height: 28)
+        unloadBtn.bezelStyle = .rounded
+        dv.addSubview(unloadBtn)
+        self.dashUnloadBtn = unloadBtn
+
+        let modeLbl = NSTextField(labelWithString: "Architecture: —   |   Mode: —   |   Context: —")
+        modeLbl.frame = NSRect(x: 16, y: 328, width: 548, height: 20)
+        modeLbl.textColor = .secondaryLabelColor
+        dv.addSubview(modeLbl)
+        self.dashModeLabel = modeLbl
+
+        let speedLbl = NSTextField(labelWithString: "Generation: — tok/s    |    Prefill: — tok/s")
+        speedLbl.frame = NSRect(x: 16, y: 292, width: 548, height: 24)
+        speedLbl.font = NSFont.monospacedSystemFont(ofSize: 13.5, weight: .semibold)
+        dv.addSubview(speedLbl)
+        self.dashSpeedLabel = speedLbl
+
+        let sep1 = NSBox(frame: NSRect(x: 16, y: 278, width: 548, height: 1))
+        sep1.boxType = .separator
+        dv.addSubview(sep1)
+
+        // Memory tier bars (GPU / RAM / NVMe)
+        let tierHeader = NSTextField(labelWithString: "Tiered Memory Placement")
+        tierHeader.frame = NSRect(x: 16, y: 248, width: 300, height: 20)
+        tierHeader.font = NSFont.boldSystemFont(ofSize: 12.5)
+        dv.addSubview(tierHeader)
+
+        let gpuLbl = NSTextField(labelWithString: "GPU (Metal): 0.0 GB")
+        gpuLbl.frame = NSRect(x: 16, y: 222, width: 548, height: 18)
+        dv.addSubview(gpuLbl)
+        self.dashGpuLabel = gpuLbl
+
+        let gpuBar = NSProgressIndicator(frame: NSRect(x: 16, y: 202, width: 548, height: 16))
+        gpuBar.isIndeterminate = false
+        gpuBar.minValue = 0
+        gpuBar.maxValue = 100
+        dv.addSubview(gpuBar)
+        self.dashGpuBar = gpuBar
+
+        let ramLbl = NSTextField(labelWithString: "RAM / Lazy PLE: 0.0 GB")
+        ramLbl.frame = NSRect(x: 16, y: 174, width: 548, height: 18)
+        dv.addSubview(ramLbl)
+        self.dashRamLabel = ramLbl
+
+        let ramBar = NSProgressIndicator(frame: NSRect(x: 16, y: 154, width: 548, height: 16))
+        ramBar.isIndeterminate = false
+        ramBar.minValue = 0
+        ramBar.maxValue = 100
+        dv.addSubview(ramBar)
+        self.dashRamBar = ramBar
+
+        let nvmeLbl = NSTextField(labelWithString: "NVMe Streamed: 0.0 GB")
+        nvmeLbl.frame = NSRect(x: 16, y: 126, width: 548, height: 18)
+        dv.addSubview(nvmeLbl)
+        self.dashNvmeLabel = nvmeLbl
+
+        let nvmeBar = NSProgressIndicator(frame: NSRect(x: 16, y: 106, width: 548, height: 16))
+        nvmeBar.isIndeterminate = false
+        nvmeBar.minValue = 0
+        nvmeBar.maxValue = 100
+        dv.addSubview(nvmeBar)
+        self.dashNvmeBar = nvmeBar
+
+        let sep2 = NSBox(frame: NSRect(x: 16, y: 90, width: 548, height: 1))
+        sep2.boxType = .separator
+        dv.addSubview(sep2)
+
+        let cacheLbl = NSTextField(labelWithString: "Expert Cache Hit Rate: —    |    Disk KV Prefix Cache: 0 entries (0 MB)")
+        cacheLbl.frame = NSRect(x: 16, y: 56, width: 548, height: 22)
+        cacheLbl.font = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
+        dv.addSubview(cacheLbl)
+        self.dashCacheLabel = cacheLbl
+
+        let refreshBtn = NSButton(title: "Refresh Now", target: self, action: #selector(refreshDashboardAction))
+        refreshBtn.frame = NSRect(x: 16, y: 14, width: 120, height: 28)
+        refreshBtn.bezelStyle = .rounded
+        dv.addSubview(refreshBtn)
+
+        let logBtn = NSButton(title: "Open Live Logs...", target: self, action: #selector(openLogWindow))
+        logBtn.frame = NSRect(x: 424, y: 14, width: 140, height: 28)
+        logBtn.bezelStyle = .rounded
+        dv.addSubview(logBtn)
+
+        dashTab.view = dv
+        tabView.addTabViewItem(dashTab)
+
+        // ===== TAB 2: MODELS & PER-MODEL PROFILES =====
+        let modelsTab = NSTabViewItem(identifier: "models")
+        modelsTab.label = "Models & Profiles"
+        let mv = NSView(frame: NSRect(x: 0, y: 0, width: 580, height: 400))
+
+        let pullTitle = NSTextField(labelWithString: "Pull Model (Ollama registry or HuggingFace owner/repo:quant)")
+        pullTitle.frame = NSRect(x: 16, y: 364, width: 548, height: 18)
+        pullTitle.font = NSFont.boldSystemFont(ofSize: 12.5)
+        mv.addSubview(pullTitle)
+
+        let pField = NSTextField(frame: NSRect(x: 16, y: 332, width: 430, height: 24))
+        pField.placeholderString = "e.g. gemma4:26b or unsloth/Qwen4-35B-A3B-GGUF:Q4_K_M"
+        mv.addSubview(pField)
+        self.pullField = pField
+
+        let pullBtn = NSButton(title: "Pull Model", target: self, action: #selector(pullModelAction))
+        pullBtn.frame = NSRect(x: 454, y: 330, width: 110, height: 28)
+        pullBtn.bezelStyle = .rounded
+        mv.addSubview(pullBtn)
+
+        let pBar = NSProgressIndicator(frame: NSRect(x: 16, y: 310, width: 548, height: 14))
+        pBar.isIndeterminate = false
+        pBar.minValue = 0
+        pBar.maxValue = 100
+        mv.addSubview(pBar)
+        self.pullProgressBar = pBar
+
+        let pStatus = NSTextField(labelWithString: "Ready to pull models.")
+        pStatus.frame = NSRect(x: 16, y: 288, width: 548, height: 18)
+        pStatus.textColor = .secondaryLabelColor
+        pStatus.font = NSFont.systemFont(ofSize: 11.5)
+        mv.addSubview(pStatus)
+        self.pullStatusLabel = pStatus
+
+        let sep3 = NSBox(frame: NSRect(x: 16, y: 274, width: 548, height: 1))
+        sep3.boxType = .separator
+        mv.addSubview(sep3)
+
+        let profTitle = NSTextField(labelWithString: "Installed Models & Per-Model Profile (~/.hypura/profiles.json)")
+        profTitle.frame = NSRect(x: 16, y: 246, width: 548, height: 18)
+        profTitle.font = NSFont.boldSystemFont(ofSize: 12.5)
+        mv.addSubview(profTitle)
+
+        let mPopup = NSPopUpButton(frame: NSRect(x: 16, y: 212, width: 410, height: 26), pullsDown: false)
+        mPopup.target = self
+        mPopup.action = #selector(modelSelectionChanged)
+        mv.addSubview(mPopup)
+        self.modelsPopup = mPopup
+
+        let delBtn = NSButton(title: "Delete Model", target: self, action: #selector(deleteSelectedModelAction))
+        delBtn.frame = NSRect(x: 434, y: 211, width: 130, height: 28)
+        delBtn.bezelStyle = .rounded
+        mv.addSubview(delBtn)
+
+        let mSummary = NSTextField(labelWithString: "Select a model to view or customize defaults.")
+        mSummary.frame = NSRect(x: 16, y: 186, width: 548, height: 18)
+        mSummary.textColor = .secondaryLabelColor
+        mSummary.font = NSFont.systemFont(ofSize: 11.5)
+        mv.addSubview(mSummary)
+        self.modelsListSummary = mSummary
+
+        // Profile fields
+        let pCtxLbl = NSTextField(labelWithString: "Context Size:")
+        pCtxLbl.frame = NSRect(x: 16, y: 146, width: 130, height: 20)
+        pCtxLbl.alignment = .right
+        mv.addSubview(pCtxLbl)
+
+        let pCtxPop = NSPopUpButton(frame: NSRect(x: 154, y: 144, width: 200, height: 26), pullsDown: false)
+        pCtxPop.addItems(withTitles: ["Server Default", "4096 (4k)", "8192 (8k)", "16384 (16k)", "32768 (32k)", "65536 (64k)"])
+        mv.addSubview(pCtxPop)
+        self.profileCtxPopup = pCtxPop
+
+        let pKvLbl = NSTextField(labelWithString: "KV Quant:")
+        pKvLbl.frame = NSRect(x: 16, y: 110, width: 130, height: 20)
+        pKvLbl.alignment = .right
+        mv.addSubview(pKvLbl)
+
+        let pKvPop = NSPopUpButton(frame: NSRect(x: 154, y: 108, width: 200, height: 26), pullsDown: false)
+        pKvPop.addItems(withTitles: ["Server Default", "q8_0", "q4_0", "f16"])
+        mv.addSubview(pKvPop)
+        self.profileKvPopup = pKvPop
+
+        let pEffLbl = NSTextField(labelWithString: "Reasoning Effort:")
+        pEffLbl.frame = NSRect(x: 16, y: 74, width: 130, height: 20)
+        pEffLbl.alignment = .right
+        mv.addSubview(pEffLbl)
+
+        let pEffPop = NSPopUpButton(frame: NSRect(x: 154, y: 72, width: 200, height: 26), pullsDown: false)
+        pEffPop.addItems(withTitles: ["Model Default", "off", "low", "medium", "high"])
+        mv.addSubview(pEffPop)
+        self.profileEffortPopup = pEffPop
+
+        let saveProfBtn = NSButton(title: "Save Profile", target: self, action: #selector(saveProfileAction))
+        saveProfBtn.frame = NSRect(x: 154, y: 26, width: 130, height: 30)
+        saveProfBtn.bezelStyle = .rounded
+        mv.addSubview(saveProfBtn)
+
+        let refreshModelsBtn = NSButton(title: "Refresh List", target: self, action: #selector(refreshModelsAction))
+        refreshModelsBtn.frame = NSRect(x: 294, y: 26, width: 120, height: 30)
+        refreshModelsBtn.bezelStyle = .rounded
+        mv.addSubview(refreshModelsBtn)
+
+        let profStat = NSTextField(labelWithString: "")
+        profStat.frame = NSRect(x: 424, y: 31, width: 145, height: 18)
+        profStat.textColor = .secondaryLabelColor
+        profStat.font = NSFont.systemFont(ofSize: 11.5)
+        mv.addSubview(profStat)
+        self.profileStatusLabel = profStat
+
+        modelsTab.view = mv
+        tabView.addTabViewItem(modelsTab)
+
+        window.contentView?.addSubview(tabView)
+        self.dashboardWindow = window
+
+        refreshDashboardStatus()
+        refreshModelsAndProfiles()
+        startDashboardTimer()
+
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func startDashboardTimer() {
+        if dashTimer != nil { return }
+        dashTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+            guard let self = self, self.dashboardWindow?.isVisible == true else { return }
+            self.refreshDashboardStatus()
+        }
+    }
+
+    @objc func refreshDashboardAction() {
+        refreshDashboardStatus()
+    }
+
+    @objc func refreshModelsAction() {
+        refreshModelsAndProfiles()
+    }
+
+    func refreshDashboardStatus() {
+        guard let url = URL(string: "http://127.0.0.1:\(port)/api/hypura/status") else { return }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 1.5
+        URLSession.shared.dataTask(with: req) { [weak self] data, _, _ in
+            guard let self = self,
+                  let data = data,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+            DispatchQueue.main.async {
+                let model = json["loaded_model"] as? String
+                let arch = json["architecture"] as? String ?? "—"
+                let mode = json["inference_mode"] as? String ?? "—"
+                let ctx = json["context_size"] as? Int ?? 0
+                let layers = json["n_gpu_layers"] as? Int ?? 0
+                let gpuB = (json["gpu_bytes"] as? NSNumber)?.doubleValue ?? 0
+                let ramB = (json["ram_bytes"] as? NSNumber)?.doubleValue ?? 0
+                let nvmeB = (json["nvme_bytes"] as? NSNumber)?.doubleValue ?? 0
+                let tps = (json["last_tok_per_sec"] as? NSNumber)?.doubleValue ?? 0
+                let ptps = (json["last_prefill_tok_per_sec"] as? NSNumber)?.doubleValue ?? 0
+                let hitRate = (json["expert_cache_hit_rate"] as? NSNumber)?.doubleValue
+                let kvEntries = json["disk_kv_entries"] as? Int ?? 0
+                let kvBytes = (json["disk_kv_bytes"] as? NSNumber)?.doubleValue ?? 0
+                let visionOn = json["vision_enabled"] as? Bool ?? false
+
+                if let m = model {
+                    self.dashModelLabel?.stringValue = "Active Model: \(m)"
+                    let visTag = visionOn ? "  |  Vision: ON" : ""
+                    self.dashModeLabel?.stringValue = "Arch: \(arch)  |  Mode: \(mode)  |  Ctx: \(ctx)  |  GPU Layers: \(layers)\(visTag)"
+                    self.dashUnloadBtn?.isEnabled = true
+                    self.loadedModelMenuSummary = String(format: "Model: %@ (%.1f tok/s)", m, tps)
+                } else {
+                    self.dashModelLabel?.stringValue = "Active Model: (idle — none loaded)"
+                    self.dashModeLabel?.stringValue = "Ready on port \(self.port)  |  Default Context: \(ctx)"
+                    self.dashUnloadBtn?.isEnabled = false
+                    self.loadedModelMenuSummary = nil
+                }
+
+                let tpsStr = tps > 0 ? String(format: "%.1f tok/s", tps) : "— tok/s"
+                let ptpsStr = ptps > 0 ? String(format: "%.1f tok/s", ptps) : "— tok/s"
+                self.dashSpeedLabel?.stringValue = "Generation: \(tpsStr)    |    Prefill: \(ptpsStr)"
+
+                let totalB = max(gpuB + ramB + nvmeB, 1.0)
+                let gb = 1024.0 * 1024.0 * 1024.0
+                self.dashGpuLabel?.stringValue = String(format: "GPU (Metal): %.2f GB (%.0f%%)", gpuB / gb, gpuB * 100.0 / totalB)
+                self.dashGpuBar?.doubleValue = gpuB * 100.0 / totalB
+                self.dashRamLabel?.stringValue = String(format: "RAM / Lazy PLE: %.2f GB (%.0f%%)", ramB / gb, ramB * 100.0 / totalB)
+                self.dashRamBar?.doubleValue = ramB * 100.0 / totalB
+                self.dashNvmeLabel?.stringValue = String(format: "NVMe Streamed: %.2f GB (%.0f%%)", nvmeB / gb, nvmeB * 100.0 / totalB)
+                self.dashNvmeBar?.doubleValue = nvmeB * 100.0 / totalB
+
+                let hitStr = hitRate.map { String(format: "%.1f%%", $0 * 100.0) } ?? "—"
+                let kvMb = kvBytes / (1024.0 * 1024.0)
+                self.dashCacheLabel?.stringValue = String(format: "Expert Cache Hit Rate: %@    |    Disk KV Cache: %d entries (%.1f MB)", hitStr, kvEntries, kvMb)
+            }
+        }.resume()
+    }
+
+    @objc func unloadModelAction() {
+        guard let url = URL(string: "http://127.0.0.1:\(port)/api/hypura/unload") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        URLSession.shared.dataTask(with: req) { [weak self] _, _, _ in
+            DispatchQueue.main.async {
+                self?.refreshDashboardStatus()
+            }
+        }.resume()
+    }
+
+    func refreshModelsAndProfiles() {
+        guard let tagsUrl = URL(string: "http://127.0.0.1:\(port)/api/tags"),
+              let profUrl = URL(string: "http://127.0.0.1:\(port)/api/hypura/profiles") else { return }
+
+        URLSession.shared.dataTask(with: profUrl) { [weak self] data, _, _ in
+            if let data = data,
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let profs = json["profiles"] as? [String: [String: Any]] {
+                DispatchQueue.main.async {
+                    self?.cachedProfiles = profs
+                    self?.applySelectedModelProfileUI()
+                }
+            }
+        }.resume()
+
+        URLSession.shared.dataTask(with: tagsUrl) { [weak self] data, _, _ in
+            guard let self = self,
+                  let data = data,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let models = json["models"] as? [[String: Any]] else { return }
+            DispatchQueue.main.async {
+                self.cachedModelsList = models
+                let prev = self.modelsPopup?.titleOfSelectedItem
+                self.modelsPopup?.removeAllItems()
+                for m in models {
+                    if let name = m["name"] as? String {
+                        self.modelsPopup?.addItem(withTitle: name)
+                    }
+                }
+                if let prev = prev, self.modelsPopup?.indexOfItem(withTitle: prev) != -1 {
+                    self.modelsPopup?.selectItem(withTitle: prev)
+                }
+                self.applySelectedModelProfileUI()
+            }
+        }.resume()
+    }
+
+    @objc func modelSelectionChanged() {
+        applySelectedModelProfileUI()
+    }
+
+    func applySelectedModelProfileUI() {
+        guard let name = modelsPopup?.titleOfSelectedItem else { return }
+        if let entry = cachedModelsList.first(where: { ($0["name"] as? String) == name }) {
+            let sizeB = (entry["size"] as? NSNumber)?.doubleValue ?? 0
+            let details = entry["details"] as? [String: Any]
+            let fam = details?["family"] as? String ?? "gguf"
+            let quant = details?["quantization_level"] as? String ?? ""
+            let params = details?["parameter_size"] as? String ?? ""
+            modelsListSummary?.stringValue = String(format: "%.1f GB  •  %@ %@  •  %@", sizeB / 1e9, fam, params, quant)
+        }
+        let prof = cachedProfiles[name]
+        let ctx = prof?["context_size"] as? Int
+        switch ctx {
+        case 4096:  profileCtxPopup?.selectItem(at: 1)
+        case 8192:  profileCtxPopup?.selectItem(at: 2)
+        case 16384: profileCtxPopup?.selectItem(at: 3)
+        case 32768: profileCtxPopup?.selectItem(at: 4)
+        case 65536: profileCtxPopup?.selectItem(at: 5)
+        default:    profileCtxPopup?.selectItem(at: 0)
+        }
+        let kv = (prof?["kv_quant"] as? String)?.lowercased()
+        switch kv {
+        case "q8_0": profileKvPopup?.selectItem(at: 1)
+        case "q4_0": profileKvPopup?.selectItem(at: 2)
+        case "f16":  profileKvPopup?.selectItem(at: 3)
+        default:     profileKvPopup?.selectItem(at: 0)
+        }
+        let eff = (prof?["reasoning_effort"] as? String)?.lowercased()
+        switch eff {
+        case "off":    profileEffortPopup?.selectItem(at: 1)
+        case "low":    profileEffortPopup?.selectItem(at: 2)
+        case "medium": profileEffortPopup?.selectItem(at: 3)
+        case "high":   profileEffortPopup?.selectItem(at: 4)
+        default:       profileEffortPopup?.selectItem(at: 0)
+        }
+    }
+
+    @objc func saveProfileAction() {
+        guard let name = modelsPopup?.titleOfSelectedItem, !name.isEmpty,
+              let url = URL(string: "http://127.0.0.1:\(port)/api/hypura/profiles") else { return }
+
+        var payload: [String: Any] = ["model": name]
+        switch profileCtxPopup?.indexOfSelectedItem ?? 0 {
+        case 1: payload["context_size"] = 4096
+        case 2: payload["context_size"] = 8192
+        case 3: payload["context_size"] = 16384
+        case 4: payload["context_size"] = 32768
+        case 5: payload["context_size"] = 65536
+        default: break
+        }
+        switch profileKvPopup?.indexOfSelectedItem ?? 0 {
+        case 1: payload["kv_quant"] = "q8_0"
+        case 2: payload["kv_quant"] = "q4_0"
+        case 3: payload["kv_quant"] = "f16"
+        default: break
+        }
+        switch profileEffortPopup?.indexOfSelectedItem ?? 0 {
+        case 1: payload["reasoning_effort"] = "off"
+        case 2: payload["reasoning_effort"] = "low"
+        case 3: payload["reasoning_effort"] = "medium"
+        case 4: payload["reasoning_effort"] = "high"
+        default: break
+        }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+
+        URLSession.shared.dataTask(with: req) { [weak self] _, resp, _ in
+            let ok = (resp as? HTTPURLResponse)?.statusCode == 200
+            DispatchQueue.main.async {
+                self?.profileStatusLabel?.stringValue = ok ? "✓ Saved" : "Save failed"
+                self?.refreshModelsAndProfiles()
+            }
+        }.resume()
+    }
+
+    @objc func deleteSelectedModelAction() {
+        guard let name = modelsPopup?.titleOfSelectedItem, !name.isEmpty else { return }
+        let alert = NSAlert()
+        alert.messageText = "Delete Model '\(name)'?"
+        alert.informativeText = "This will remove the local model file from disk."
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Delete")
+        alert.addButton(withTitle: "Cancel")
+        if alert.runModal() != .alertFirstButtonReturn { return }
+
+        guard let url = URL(string: "http://127.0.0.1:\(port)/api/delete") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "DELETE"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["name": name])
+        URLSession.shared.dataTask(with: req) { [weak self] _, _, _ in
+            DispatchQueue.main.async {
+                self?.refreshModelsAndProfiles()
+            }
+        }.resume()
+    }
+
+    @objc func pullModelAction() {
+        guard let modelSpec = pullField?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines),
+              !modelSpec.isEmpty,
+              let url = URL(string: "http://127.0.0.1:\(port)/api/pull") else { return }
+
+        pullStatusLabel?.stringValue = "Pulling \(modelSpec)..."
+        pullProgressBar?.isIndeterminate = true
+        pullProgressBar?.startAnimation(nil)
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.timeoutInterval = 3600
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["name": modelSpec, "stream": false])
+
+        URLSession.shared.dataTask(with: req) { [weak self] data, resp, err in
+            DispatchQueue.main.async {
+                self?.pullProgressBar?.stopAnimation(nil)
+                self?.pullProgressBar?.isIndeterminate = false
+                if let err = err {
+                    self?.pullStatusLabel?.stringValue = "Pull error: \(err.localizedDescription)"
+                    return
+                }
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                if code == 200 {
+                    self?.pullProgressBar?.doubleValue = 100
+                    self?.pullStatusLabel?.stringValue = "✓ Pulled \(modelSpec)"
+                    self?.refreshModelsAndProfiles()
+                } else {
+                    let body = data.flatMap { String(data: $0, encoding: .utf8) } ?? "HTTP \(code)"
+                    self?.pullStatusLabel?.stringValue = "Pull failed: \(body.prefix(120))"
+                }
+            }
+        }.resume()
     }
 
     @objc func restartAction() {

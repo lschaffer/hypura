@@ -18,6 +18,8 @@ fn main() {
         .define("LLAMA_BUILD_TOOLS", "OFF")
         .define("LLAMA_BUILD_COMMON", "OFF")
         .define("LLAMA_BUILD_APP", "OFF")
+        .define("LLAMA_BUILD_MTMD", "ON")
+        .define("MTMD_VIDEO", "OFF")
         .define("LLAMA_OPENSSL", "OFF")
         .define("GGML_METAL", "ON")
         .define("GGML_METAL_EMBED_LIBRARY", "ON")
@@ -40,6 +42,17 @@ fn main() {
 
     // Link the static libraries produced by cmake
     println!("cargo:rustc-link-search=native={}", lib_dir.display());
+    println!(
+        "cargo:rustc-link-search=native={}",
+        dst.join("build/vendor/hash").display()
+    );
+    println!(
+        "cargo:rustc-link-search=native={}",
+        dst.join("build/vendor/wuffs").display()
+    );
+    println!("cargo:rustc-link-lib=static=mtmd");
+    println!("cargo:rustc-link-lib=static=vendor-hash");
+    println!("cargo:rustc-link-lib=static=vendor-wuffs");
     println!("cargo:rustc-link-lib=static=llama");
     println!("cargo:rustc-link-lib=static=ggml");
     println!("cargo:rustc-link-lib=static=ggml-base");
@@ -73,6 +86,7 @@ fn main() {
     // Generate Rust bindings via bindgen
     let include_llama = llama_dir.join("include");
     let include_ggml = llama_dir.join("ggml/include");
+    let include_mtmd = llama_dir.join("tools/mtmd");
 
     let bindings = bindgen::Builder::default()
         .header(
@@ -84,18 +98,22 @@ fn main() {
         )
         .clang_arg(format!("-I{}", include_llama.display()))
         .clang_arg(format!("-I{}", include_ggml.display()))
+        .clang_arg(format!("-I{}", include_mtmd.display()))
         .clang_arg(format!("-I{}", src_dir.display()))
         .allowlist_function("llama_.*")
         .allowlist_function("ggml_.*")
         .allowlist_function("gguf_.*")
+        .allowlist_function("mtmd_.*")
         .allowlist_function("hypura_.*")
         .allowlist_type("llama_.*")
         .allowlist_type("ggml_.*")
         .allowlist_type("gguf_.*")
+        .allowlist_type("mtmd_.*")
         .allowlist_type("hypura_.*")
         .allowlist_var("LLAMA_.*")
         .allowlist_var("GGML_.*")
         .allowlist_var("GGUF_.*")
+        .allowlist_var("MTMD_.*")
         .derive_debug(true)
         .derive_default(true)
         .generate()
