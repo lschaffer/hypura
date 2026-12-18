@@ -4,6 +4,16 @@ All notable changes to the **Hypura** project are documented in this file.
 
 ---
 
+## [0.3.1] - 2026-12-18
+
+### ⚡ 1024/1024 Hybrid Prefill (~2× Faster), 256K Context UI & Overflow/Parser Stability
+* **1024/1024 Hybrid Expert-Streaming Prefill** (`src/compute/inference.rs`, `src/compute/nvme_backend.rs`): Raised hybrid MoE prefill batching from `512/256` to **`1024/1024`** (overridable via `HYPURA_PREFILL_UBATCH`), cutting NVMe expert sweeps ~4× and skipping redundant GPU→CPU router readbacks on large prefill chunks (`n_tokens >= 64`) for coalesced sequential reads. Verified on Qwen 4 (`qwen4-35b-a3b-q4_k_m`): 32K prompt prefill jumped from `~34 tok/s` to **`55.9–68.5 tok/s`**.
+* **Expanded Context Size Presets (4K–256K)** (`mac-app/HypuraMenuApp.swift`, `src/server/manager.rs`): Added `48k`, `64k`, `96k`, `128k`, and `256k` context options to both **Settings** and **Dashboard → Models & Profiles**, with automatic safe clamping to each model's native max context length and active-model profile support.
+* **Smart Context-Overflow Handling** (`src/compute/inference.rs`): Reserves proper generation headroom (`sampling.max_tokens.clamp(512, 4096)`, capped at 25% of context), preserves the leading **system prompt + tool definitions** while dropping oldest middle turns (keeping Disk KV & in-memory prefix cache hits working), and stops cleanly at `n_ctx` instead of failing with `KV cache full`.
+* **Router Bounds & Truncated XML Stability** (`src/compute/nvme_backend.rs`, `src/server/chat.rs`): Fixed `GGML_ASSERT(offset + size <= ggml_nbytes(tensor))` on large `ubatch` agentic prefills by validating router tensor metadata/bounds, and fixed an out-of-bounds string slice panic when a model's XML `<tool_call>` is cut off before `</function>`.
+
+---
+
 ## [0.3.0] - 2026-12-18
 
 ### 🚀 Hybrid Metal+NVMe MoE (13.8 tok/s Qwen 4), Async Prefetch, Disk KV Cache, Dashboard UI & Multimodal Vision

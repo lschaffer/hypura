@@ -19,13 +19,14 @@ CONTENTS="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS/MacOS"
 RESOURCES_DIR="$CONTENTS/Resources"
 VERSION="$(grep '^version' "$ROOT_DIR/Cargo.toml" | head -n1 | cut -d '"' -f 2)"
+BUILD_NUMBER="${BUILD_NUMBER:-2}"
 
 echo "Building Hypura release binary with Cargo..."
 (cd "$ROOT_DIR" && cargo build --release)
 
 echo "Compiling native Swift menu bar launcher..."
 mkdir -p "$ROOT_DIR/mac-app"
-swiftc -O "$ROOT_DIR/mac-app/HypuraMenuApp.swift" -o "$ROOT_DIR/mac-app/Hypura"
+swiftc -O -module-cache-path /tmp/hypura-swift-module-cache "$ROOT_DIR/mac-app/HypuraMenuApp.swift" -o "$ROOT_DIR/mac-app/Hypura"
 
 echo "Assembling macOS App bundle structure at $APP_BUNDLE..."
 rm -rf "$APP_BUNDLE"
@@ -60,9 +61,9 @@ cat <<EOF > "$CONTENTS/Info.plist"
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>${VERSION:-0.2.10}</string>
+    <string>${VERSION:-0.3.1}</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>${BUILD_NUMBER}</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
     <key>LSUIElement</key>
