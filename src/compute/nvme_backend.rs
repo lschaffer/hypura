@@ -2981,34 +2981,40 @@ fn eval_callback_expert_streaming_node(
         state.current_layer.store(layer_idx as i32, Ordering::Relaxed);
         if !expert_ids.is_empty() {
             state.ensure_experts_loaded(layer_idx, &expert_ids);
-            state.co_activation.lock().unwrap().record(layer_idx, &expert_ids);
-            {
-                let mut prev_exp = state.prev_layer_experts.lock().unwrap();
-                if let Some((prev_l, ref prev_e)) = *prev_exp {
-                    state
-                        .co_activation
-                        .lock()
-                        .unwrap()
-                        .record_cross_layer(prev_l, prev_e, &expert_ids);
-                }
-                *prev_exp = Some((layer_idx, expert_ids.clone()));
-            }
-            // Async co-activation prefetch for the next NVMe MoE layer while this layer computes
-            if let Some(next_layer) = state.next_nvme_moe_layer(layer_idx) {
-                let k = (state.num_experts_used as usize).clamp(2, 8);
-                let predicted = {
-                    let co_act = state.co_activation.lock().unwrap();
-                    if co_act.has_data() {
-                        co_act.predict_next_layer(layer_idx, &expert_ids, k)
-                    } else {
-                        Vec::new()
+            // Record co-activation only for sparse decode / tiny batches so all-active
+            // prefill chunks never dilute single-token expert transition probabilities.
+            let sparse_limit = (state.num_experts_used as usize * 2).max(16);
+            if expert_ids.len() <= sparse_limit {
+                state.co_activation.lock().unwrap().record(layer_idx, &expert_ids);
+                {
+                    let mut prev_exp = state.prev_layer_experts.lock().unwrap();
+                    if let Some((prev_l, ref prev_e)) = *prev_exp {
+                        state
+                            .co_activation
+                            .lock()
+                            .unwrap()
+                            .record_cross_layer(prev_l, prev_e, &expert_ids);
                     }
-                };
-                if !predicted.is_empty() {
-                    state.prefetch_experts_pooled(next_layer, &predicted);
+                    *prev_exp = Some((layer_idx, expert_ids.clone()));
+                }
+                // Async co-activation prefetch for the next NVMe MoE layer while this layer computes
+                if let Some(next_layer) = state.next_nvme_moe_layer(layer_idx) {
+                    let k = (state.num_experts_used as usize).clamp(2, 8);
+                    let predicted = {
+                        let co_act = state.co_activation.lock().unwrap();
+                        if co_act.has_data() {
+                            co_act.predict_next_layer(layer_idx, &expert_ids, k)
+                        } else {
+                            Vec::new()
+                        }
+                    };
+                    if !predicted.is_empty() {
+                        state.prefetch_experts_pooled(next_layer, &predicted);
+                    }
                 }
             }
         } else {
+            state.selected_experts.lock().unwrap().remove(&layer_idx);
             state.load_all_experts_pooled(layer_idx);
         }
         return true;
@@ -3079,6 +3085,13 @@ fn intercept_router_output(
     let n_experts = t.ne[0] as usize;
     let n_tokens = t.ne[1] as usize;
     if n_experts == 0 || n_experts > 4096 {
+        return Vec::new();
+    }
+
+    // For large prefill micro-batches (>= 64 tokens), virtually all experts activate
+    // (e.g. 256 tokens * 8 experts -> 99.97% active). Skip GPU->CPU router readback and
+    // let `load_all_experts_pooled` stream missing experts in one coalesced sequential pread.
+    if n_tokens >= 64 {
         return Vec::new();
     }
 

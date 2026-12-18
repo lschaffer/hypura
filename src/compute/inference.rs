@@ -929,19 +929,34 @@ pub fn generate_from_loaded(
     }
 
     let n_ctx_limit = loaded.config.n_ctx;
-    // On full-GPU models, raise prefill batch/ubatch (up to 2048/1024) to saturate Metal's
-    // matrix units and cut long-prompt prefill latency by 30-50%. On partial offload, keep
-    // smaller micro-batches (512/256) to bound CPU<->Metal staging memory.
+    let is_expert_streaming = loaded
+        .prefetch_state
+        .as_ref()
+        .map_or(false, |p| p.expert_streaming.load(std::sync::atomic::Ordering::Relaxed));
+    // - Full-GPU models: raise prefill batch/ubatch to 2048/1024 to saturate Metal matrix units.
+    // - Hybrid ExpertStreaming models (e.g. Qwen 4 22L GPU / 18L NVMe): raise prefill batch/ubatch
+    //   to 1024/1024 so each NVMe sweep processes 4x more tokens (cutting 25K prefill NVMe passes
+    //   from ~98 down to ~25). Overridable via `HYPURA_PREFILL_UBATCH`.
+    // - Partial dense CPU/Metal offload: keep 512/256 to bound staging memory.
+    let env_ubatch = std::env::var("HYPURA_PREFILL_UBATCH")
+        .ok()
+        .and_then(|s| s.parse::<u32>().ok())
+        .filter(|&u| u >= 64);
     let n_batch = if loaded.all_layers_on_gpu {
         loaded.config.n_batch.max(2048).min(n_ctx_limit)
+    } else if is_expert_streaming {
+        let target = env_ubatch.unwrap_or(1024);
+        loaded.config.n_batch.max(target).min(n_ctx_limit)
     } else {
         loaded.config.n_batch
     };
     let n_threads = loaded.config.n_threads;
     let default_ubatch = if loaded.all_layers_on_gpu {
-        n_batch.min(1024)
+        n_batch.min(env_ubatch.unwrap_or(1024))
+    } else if is_expert_streaming {
+        n_batch.min(env_ubatch.unwrap_or(1024))
     } else {
-        n_batch.min(256)
+        n_batch.min(env_ubatch.unwrap_or(256))
     };
     // Disable `op_offload` during partial GPU offload (`!loaded.all_layers_on_gpu`):
     // on hybrid recurrent/attention models (like Qwen 3.5 / 3.8 27B), `op_offload = true`
