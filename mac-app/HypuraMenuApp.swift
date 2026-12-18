@@ -1,6 +1,18 @@
 import Cocoa
 
 class AppDelegate: NSObject, NSApplicationDelegate {
+    static let contextSizeOptions: [(value: Int, label: String)] = [
+        (4096, "4096 (4k)"),
+        (8192, "8192 (8k)"),
+        (16384, "16384 (16k)"),
+        (32768, "32768 (32k)"),
+        (49152, "49152 (48k)"),
+        (65536, "65536 (64k)"),
+        (98304, "98304 (96k)"),
+        (131072, "131072 (128k)"),
+        (262144, "262144 (256k)"),
+    ]
+
     var statusItem: NSStatusItem!
     var process: Process?
     var settingsWindow: NSWindow?
@@ -449,13 +461,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         ctxLabel.alignment = .right
         contentView.addSubview(ctxLabel)
 
-        let ctxPopup = NSPopUpButton(frame: NSRect(x: 170, y: 143, width: 180, height: 26), pullsDown: false)
-        ctxPopup.addItems(withTitles: ["32768 (32k)", "16384 (16k)", "8192 (8k)", "4096 (4k)"])
-        switch defaultContext {
-        case 16384: ctxPopup.selectItem(at: 1)
-        case 8192:  ctxPopup.selectItem(at: 2)
-        case 4096:  ctxPopup.selectItem(at: 3)
-        default:    ctxPopup.selectItem(at: 0)
+        let ctxPopup = NSPopUpButton(frame: NSRect(x: 170, y: 143, width: 200, height: 26), pullsDown: false)
+        ctxPopup.addItems(withTitles: Self.contextSizeOptions.map { $0.label })
+        if let idx = Self.contextSizeOptions.firstIndex(where: { $0.value == defaultContext }) {
+            ctxPopup.selectItem(at: idx)
+        } else {
+            ctxPopup.selectItem(at: Self.contextSizeOptions.firstIndex(where: { $0.value == 32768 }) ?? 0)
         }
         contentView.addSubview(ctxPopup)
         self.contextPopup = ctxPopup
@@ -535,13 +546,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         if let pStr = portField?.stringValue, let p = Int(pStr), p > 0 {
             self.port = p
         }
-        if let ctxIdx = contextPopup?.indexOfSelectedItem {
-            switch ctxIdx {
-            case 1: self.defaultContext = 16384
-            case 2: self.defaultContext = 8192
-            case 3: self.defaultContext = 4096
-            default: self.defaultContext = 32768
-            }
+        if let ctxIdx = contextPopup?.indexOfSelectedItem,
+           ctxIdx >= 0 && ctxIdx < Self.contextSizeOptions.count {
+            self.defaultContext = Self.contextSizeOptions[ctxIdx].value
         }
         if let tStr = idleTimeoutField?.stringValue, let t = Int(tStr) {
             self.idleTimeout = t
@@ -952,7 +959,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         mv.addSubview(pCtxLbl)
 
         let pCtxPop = NSPopUpButton(frame: NSRect(x: 154, y: 144, width: 200, height: 26), pullsDown: false)
-        pCtxPop.addItems(withTitles: ["Server Default", "4096 (4k)", "8192 (8k)", "16384 (16k)", "32768 (32k)", "65536 (64k)"])
+        pCtxPop.addItems(withTitles: ["Server Default"] + Self.contextSizeOptions.map { $0.label })
         mv.addSubview(pCtxPop)
         self.profileCtxPopup = pCtxPop
 
@@ -1144,13 +1151,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let prof = cachedProfiles[name]
         let ctx = prof?["context_size"] as? Int
-        switch ctx {
-        case 4096:  profileCtxPopup?.selectItem(at: 1)
-        case 8192:  profileCtxPopup?.selectItem(at: 2)
-        case 16384: profileCtxPopup?.selectItem(at: 3)
-        case 32768: profileCtxPopup?.selectItem(at: 4)
-        case 65536: profileCtxPopup?.selectItem(at: 5)
-        default:    profileCtxPopup?.selectItem(at: 0)
+        if let ctx = ctx, let idx = Self.contextSizeOptions.firstIndex(where: { $0.value == ctx }) {
+            profileCtxPopup?.selectItem(at: idx + 1)
+        } else {
+            profileCtxPopup?.selectItem(at: 0)
         }
         let kv = (prof?["kv_quant"] as? String)?.lowercased()
         switch kv {
@@ -1174,13 +1178,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
               let url = URL(string: "http://127.0.0.1:\(port)/api/hypura/profiles") else { return }
 
         var payload: [String: Any] = ["model": name]
-        switch profileCtxPopup?.indexOfSelectedItem ?? 0 {
-        case 1: payload["context_size"] = 4096
-        case 2: payload["context_size"] = 8192
-        case 3: payload["context_size"] = 16384
-        case 4: payload["context_size"] = 32768
-        case 5: payload["context_size"] = 65536
-        default: break
+        let ctxIdx = profileCtxPopup?.indexOfSelectedItem ?? 0
+        if ctxIdx > 0 && (ctxIdx - 1) < Self.contextSizeOptions.count {
+            payload["context_size"] = Self.contextSizeOptions[ctxIdx - 1].value
         }
         switch profileKvPopup?.indexOfSelectedItem ?? 0 {
         case 1: payload["kv_quant"] = "q8_0"

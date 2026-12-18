@@ -88,11 +88,16 @@ impl ModelManager {
                 131072
             };
 
-            // Desired context: if client requested a context, clamp to model native limit;
-            // otherwise use default_context or currently loaded context_size
+            // Desired context: prefer explicit request, then model profile, then server default;
+            // always clamp to the model's native maximum context length.
+            let profile_ctx = self
+                .profiles
+                .resolve(&active.name)
+                .and_then(|p| p.context_size);
             let needed_ctx = requested_ctx
-                .map(|c| c.min(max_model_ctx))
-                .unwrap_or(self.default_context);
+                .or(profile_ctx)
+                .unwrap_or(self.default_context)
+                .min(max_model_ctx);
 
             // If current model context capacity already covers the needed context, reuse it directly
             if active.context_size >= needed_ctx {
@@ -152,8 +157,8 @@ impl ModelManager {
             .and_then(|p| p.context_size);
         let target_context = requested_ctx
             .or(profile_ctx)
-            .map(|c| c.min(max_model_ctx))
-            .unwrap_or(self.default_context);
+            .unwrap_or(self.default_context)
+            .min(max_model_ctx);
 
         // 3. Unload old model and load the requested model
         self.load_model_entry(&resolved, target_context)

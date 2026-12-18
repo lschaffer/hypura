@@ -2012,7 +2012,10 @@ pub fn parse_tool_calls(raw_output: &str) -> (String, Option<Vec<ToolCall>>) {
             let func_name = after_func[..func_name_end].trim().to_string();
             let remainder = &after_func[func_name_end + 1..];
 
-            let func_end_idx = remainder.find("</function>").unwrap_or(remainder.len());
+            let (func_end_idx, close_len) = match remainder.find("</function>") {
+                Some(idx) => (idx, "</function>".len()),
+                None => (remainder.len(), 0),
+            };
             let func_body = &remainder[..func_end_idx];
 
             let mut arguments = serde_json::Map::new();
@@ -2068,7 +2071,8 @@ pub fn parse_tool_calls(raw_output: &str) -> (String, Option<Vec<ToolCall>>) {
             } else {
                 start_idx
             };
-            let end_offset = start_idx + "<function=".len() + func_name_end + 1 + func_end_idx + "</function>".len();
+            let end_offset = (start_idx + "<function=".len() + func_name_end + 1 + func_end_idx + close_len)
+                .min(cleaned_text.len());
             let full_end = if let Some(tc_close) = cleaned_text[end_offset..].find("</tool_call>") {
                 end_offset + tc_close + "</tool_call>".len()
             } else {
