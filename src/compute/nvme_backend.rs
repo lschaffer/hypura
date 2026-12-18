@@ -3063,8 +3063,21 @@ fn intercept_router_output(
         return Vec::new();
     }
 
+    if t.type_ != hypura_sys::ggml_type_GGML_TYPE_I32 {
+        tracing::debug!(
+            "Router tensor layer {} has non-I32 type {} (ne={:?}); falling back to full layer pool load",
+            layer_idx,
+            t.type_,
+            t.ne
+        );
+        return Vec::new();
+    }
+
+    if t.ne[0] <= 0 || t.ne[1] <= 0 {
+        return Vec::new();
+    }
     let n_experts = t.ne[0] as usize;
-    let n_tokens = t.ne[1].max(1) as usize;
+    let n_tokens = t.ne[1] as usize;
     if n_experts == 0 || n_experts > 4096 {
         return Vec::new();
     }
@@ -3079,9 +3092,24 @@ fn intercept_router_output(
         _ => return Vec::new(),
     };
     let nbytes = total_elems * std::mem::size_of::<i32>();
+    let actual_nbytes = unsafe { hypura_sys::ggml_nbytes(tensor) };
+    if nbytes == 0 || nbytes > actual_nbytes {
+        tracing::debug!(
+            "Router tensor layer {} size mismatch (need {} bytes for {}x{}, ggml_nbytes={}); falling back to full layer pool load",
+            layer_idx,
+            nbytes,
+            n_experts,
+            n_tokens,
+            actual_nbytes
+        );
+        return Vec::new();
+    }
+
+    let has_buf = !t.buffer.is_null()
+        || (!t.view_src.is_null() && !unsafe { (*t.view_src).buffer }.is_null());
     let mut host_buf = vec![0i32; total_elems];
 
-    if !t.buffer.is_null() {
+    if has_buf {
         unsafe {
             hypura_sys::ggml_backend_tensor_get(
                 tensor,
