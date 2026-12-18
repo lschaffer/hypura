@@ -17,10 +17,12 @@ type CacheKey = (u32, u32, ExpertTensorType);
 /// - 2 NVMe layers × 3 tensor types × 3 hot experts = 18 entries (~640 MB)
 /// - Expected hit rate: ~96.5% (2/8 experts used per token, strong temporal locality)
 pub struct NeuronCache {
-    /// Set of currently-loaded expert slices.
-    entries: HashMap<CacheKey, ()>,
-    /// LRU order: front = least recently used, back = most recently used.
-    lru_order: VecDeque<CacheKey>,
+    /// Set of currently-loaded expert slices mapped to their last-access sequence number.
+    entries: HashMap<CacheKey, u64>,
+    /// Lazy LRU queue: front = oldest candidate, stale entries skipped on eviction.
+    lru_order: VecDeque<(CacheKey, u64)>,
+    /// Monotonic access counter for O(1) LRU promotion.
+    seq: u64,
     /// Maximum number of expert slices to keep loaded.
     capacity: usize,
     /// Cache statistics.
@@ -31,8 +33,9 @@ pub struct NeuronCache {
 impl NeuronCache {
     pub fn new(capacity: usize) -> Self {
         Self {
-            entries: HashMap::with_capacity(capacity),
-            lru_order: VecDeque::with_capacity(capacity),
+            entries: HashMap::with_capacity(capacity.min(65536)),
+            lru_order: VecDeque::with_capacity(capacity.min(65536)),
+            seq: 0,
             capacity,
             hits: 0,
             misses: 0,
@@ -40,14 +43,17 @@ impl NeuronCache {
     }
 
     /// Check if an expert slice is currently loaded (cache hit).
-    /// Promotes the entry to most-recently-used on hit.
+    /// Promotes the entry to most-recently-used in O(1).
     pub fn is_loaded(&mut self, layer: u32, expert_id: u32, tensor_type: ExpertTensorType) -> bool {
         let key = (layer, expert_id, tensor_type);
-        if self.entries.contains_key(&key) {
+        if let Some(slot_seq) = self.entries.get_mut(&key) {
             self.hits += 1;
-            // Promote to MRU
-            self.lru_order.retain(|k| *k != key);
-            self.lru_order.push_back(key);
+            self.seq += 1;
+            *slot_seq = self.seq;
+            self.lru_order.push_back((key, self.seq));
+            if self.lru_order.len() > self.capacity.saturating_mul(4).max(256) {
+                self.compact_lru();
+            }
             true
         } else {
             self.misses += 1;
@@ -65,10 +71,11 @@ impl NeuronCache {
     ) -> Option<CacheKey> {
         let key = (layer, expert_id, tensor_type);
 
-        // Already loaded — just promote
-        if self.entries.contains_key(&key) {
-            self.lru_order.retain(|k| *k != key);
-            self.lru_order.push_back(key);
+        // Already loaded — just promote in O(1)
+        if let Some(slot_seq) = self.entries.get_mut(&key) {
+            self.seq += 1;
+            *slot_seq = self.seq;
+            self.lru_order.push_back((key, self.seq));
             return None;
         }
 
@@ -79,25 +86,33 @@ impl NeuronCache {
             None
         };
 
-        self.entries.insert(key, ());
-        self.lru_order.push_back(key);
+        self.seq += 1;
+        self.entries.insert(key, self.seq);
+        self.lru_order.push_back((key, self.seq));
         evicted
     }
 
     /// Evict the least recently used entry. Returns the evicted key.
     fn evict_lru(&mut self) -> Option<CacheKey> {
-        if let Some(key) = self.lru_order.pop_front() {
-            self.entries.remove(&key);
-            Some(key)
-        } else {
-            None
+        while let Some((key, s)) = self.lru_order.pop_front() {
+            if self.entries.get(&key).copied() == Some(s) {
+                self.entries.remove(&key);
+                return Some(key);
+            }
         }
+        None
+    }
+
+    /// Compact stale sequence entries from the LRU queue.
+    fn compact_lru(&mut self) {
+        let entries = &self.entries;
+        self.lru_order.retain(|(k, s)| entries.get(k).copied() == Some(*s));
     }
 
     /// Evict all entries for a given layer (called when releasing a layer's pages).
     pub fn evict_layer(&mut self, layer: u32) {
         self.entries.retain(|&(l, _, _), _| l != layer);
-        self.lru_order.retain(|&(l, _, _)| l != layer);
+        self.lru_order.retain(|&((l, _, _), _)| l != layer);
     }
 
     /// Current number of loaded entries.

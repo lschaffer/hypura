@@ -493,8 +493,26 @@ pub fn load_model(
                 .map(|t| t.size_bytes)
                 .max()
                 .unwrap_or(1);
-            let num_slots = memory_budget.pool_slots(expert_slot_size, 6, 18);
+            let total_fused_tensors: usize =
+                prefetch_state.expert_layouts.values().map(|v| v.len()).sum();
+            // Demand-paged MAP_ANON virtual slots: giving every MoE layer its own virtual
+            // slots costs 0 physical RAM until pread touches individual expert strides, while
+            // physical RAM is strictly bounded by NeuronCache + page-safe MADV_FREE eviction.
+            let num_slots = if total_fused_tensors > 0 {
+                total_fused_tensors
+            } else {
+                memory_budget.pool_slots(expert_slot_size, 6, 18)
+            };
             let pool = controller.activate_expert_pool(gguf, num_experts, num_slots)?;
+            let physical_cache_budget = ((memory_budget.available as f64) * 0.65) as u64;
+            let cache_entries = prefetch_state.configure_expert_cache_budget(physical_cache_budget);
+            tracing::info!(
+                "Expert-streaming cache: {} virtual slots, {:.1} GB physical RAM budget ({} cached expert slices)",
+                pool.num_slots,
+                physical_cache_budget as f64 / 1e9,
+                cache_entries,
+            );
+            *prefetch_state.buffer_base.lock().unwrap() = std::ptr::null_mut();
             *prefetch_state.expert_pool.lock().unwrap() = Some(pool);
             let tensor_ptrs = controller.take_tensor_ptrs();
             let state_mut = unsafe { &mut *(Arc::as_ptr(&prefetch_state) as *mut PrefetchState) };
@@ -517,6 +535,7 @@ pub fn load_model(
                 .unwrap_or(1);
             let num_slots = memory_budget.pool_slots(ffn_slot_size, 6, 24);
             let pool = controller.activate_dense_ffn_pool(gguf, num_slots)?;
+            *prefetch_state.buffer_base.lock().unwrap() = std::ptr::null_mut();
             let lookahead = ((num_slots / 3).saturating_sub(1)).max(1) as u32;
             *prefetch_state.expert_pool.lock().unwrap() = Some(pool);
             let tensor_ptrs = controller.take_tensor_ptrs();
@@ -1503,6 +1522,7 @@ pub fn compute_gpu_budget(hw: &HardwareProfile, metadata: &ModelMetadata, contex
 
     let is_linear_attn_hybrid = arch_lower.contains("qwen35")
         || arch_lower.contains("qwen3next")
+        || arch_lower.contains("qwen4")
         || arch_lower.contains("nemotron_h")
         || arch_lower.contains("falcon-h1")
         || arch_lower.contains("granitehybrid")
@@ -1984,17 +2004,26 @@ pub fn generate_with_nvme_scheduling(
             .map(|t| t.size_bytes)
             .max()
             .unwrap_or(1);
-        let num_slots = memory_budget.pool_slots(expert_slot_size, 6, 18);
+        let total_fused_tensors: usize =
+            prefetch_state.expert_layouts.values().map(|v| v.len()).sum();
+        let num_slots = if total_fused_tensors > 0 {
+            total_fused_tensors
+        } else {
+            memory_budget.pool_slots(expert_slot_size, 6, 18)
+        };
         let pool = controller.activate_expert_pool(gguf, num_experts, num_slots)?;
-        let memory_budget = memory_budget.with_pool(pool.pool_size as u64);
+        let physical_cache_budget = ((memory_budget.available as f64) * 0.65) as u64;
+        let cache_entries = prefetch_state.configure_expert_cache_budget(physical_cache_budget);
         tracing::info!(
-            "Expert-streaming mode: {:.2} GB expert tensors on NVMe, {:.0} MB pool ({} slots), {:.1} GB available",
+            "Expert-streaming mode: {:.2} GB expert tensors on NVMe, {} virtual slots ({:.1} GB physical cache budget, {} slices), {:.1} GB available",
             nvme_bytes as f64 / (1u64 << 30) as f64,
-            pool.pool_size as f64 / 1e6,
             pool.num_slots,
+            physical_cache_budget as f64 / 1e9,
+            cache_entries,
             memory_budget.available as f64 / 1e9,
         );
 
+        *prefetch_state.buffer_base.lock().unwrap() = std::ptr::null_mut();
         *prefetch_state.expert_pool.lock().unwrap() = Some(pool);
         let tensor_ptrs = controller.take_tensor_ptrs();
         let state_mut = unsafe {
@@ -2034,6 +2063,7 @@ pub fn generate_with_nvme_scheduling(
 
         // Prefetch lookahead = (pool_slots / 3) - 1 (reserve current layer)
         let lookahead = ((num_slots / 3).saturating_sub(1)).max(1) as u32;
+        *prefetch_state.buffer_base.lock().unwrap() = std::ptr::null_mut();
         *prefetch_state.expert_pool.lock().unwrap() = Some(pool);
         let tensor_ptrs = controller.take_tensor_ptrs();
         let state_mut = unsafe {

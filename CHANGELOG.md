@@ -4,6 +4,26 @@ All notable changes to the **Hypura** project are documented in this file.
 
 ---
 
+## [0.2.10] - 2026-12-17
+
+### 🚀 Qwen 4 (`qwen4exp`) Support & 4.5× Faster Large-MoE Expert Streaming
+
+#### 1. Submodule Upgrade to `llama.cpp` `e1c548b6b` (`vendor/llama.cpp`)
+* Upgraded `vendor/llama.cpp` from `51831d47d` to **`e1c548b6b`** (post-`b13438`), adding native `qwen4` pre-tokenizer and `qwen4exp` architecture support (hyper-connections, DeltaNet/QSA hybrid attention, Hadamard-folded weights, and lazy-read PLE N-gram tables).
+
+#### 2. Large-MoE Expert-Streaming Correctness, Metal Batching & Virtual All-Layer Cache (`src/compute/nvme_backend.rs`, `src/compute/inference.rs`, `src/cache/neuron_cache.rs`)
+* **256+ Expert Router Interception**: Raised `intercept_router_output` expert cap from `64` to **`4096`** and switched from raw `tensor->data` dereferencing to `ggml_backend_tensor_get`, fixing silent router misses on 256-expert MoE models like `Qwen4-35B-A3B` across Metal, CUDA, and CPU backends.
+* **Pool-Safe Fallback & `pread` Diagnostics**: Cleared `buffer_base` when releasing the loading buffer, routed pool-mode cold-start fallbacks through `load_all_experts_pooled` (with contiguous region coalescing), prevented speculative prefetch from touching the freed loading buffer, and logged `pread` failures instead of reporting fake throughput.
+* **Metal Command-Buffer Batching**: In expert-streaming mode, `eval_callback` now returns `false` on `ask=true` for all non-router nodes, reducing Metal GPU synchronization barriers from **~5,389/token down to 40/token** (1 per MoE layer at `ffn_moe_argsort-L`) and cutting compute latency **4.3×**.
+* **Demand-Paged All-Layer Virtual Expert Pool + O(1) LRU**: Replaced the 18-slot (6-layer) pool cap—which evicted layers 0–33 every token—with demand-paged `MAP_ANON` virtual slots for every fused MoE tensor (`0 B` physical RAM until touched), bounded by a 65% available-RAM `NeuronCache` budget using O(1) lazy-generation LRU eviction and strict interior page-aligned `MADV_FREE`.
+* **Verified Benchmark (`Qwen4-35B-A3B-Q4_K_M`, 33.59 GiB / 56.4B params on M4 Pro 24 GB)**: Improved from `1.3 tok/s` (garbled) to **`5.9 tok/s` average** (**`6.1 tok/s`** steady-state, **88.6%** expert cache hit rate, clean Rust code generation, zero OOM).
+
+#### 3. Qwen 4 Hybrid Budget, Chat Template & Packaging (`src/compute/inference.rs`, `src/server/chat.rs`, `Cargo.toml`, `scripts/package_macos_app.sh`)
+* Included `qwen4` in `is_linear_attn_hybrid` (`compute_gpu_budget`) and in `format_qwen_chat_prompt` XML tool-calling + `__hypura_no_think__` (`Reasoning effort is set to off.`).
+* Bumped package version to `0.2.10` in `Cargo.toml` and synced `scripts/package_macos_app.sh` `CFBundleShortVersionString` directly from `Cargo.toml`.
+
+---
+
 ## [0.2.9] - 2026-12-04
 
 ### ⚡ Inference Speed Pack & Lossless N-gram Speculative Decoding

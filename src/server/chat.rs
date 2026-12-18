@@ -330,7 +330,9 @@ fn format_qwen_chat_prompt(
     tools: Option<&serde_json::Value>,
     hint_lower: &str,
 ) -> String {
+    let is_qwen4 = hint_lower.contains("qwen4");
     let uses_xml_tools = hint_lower.contains("<function=")
+        || is_qwen4
         || hint_lower.contains("qwen35")
         || hint_lower.contains("qwen3.5")
         || hint_lower.contains("qwen3_5")
@@ -358,15 +360,19 @@ fn format_qwen_chat_prompt(
             && !explicit_think
             && !hint_lower.contains("moe")
             && (hint_lower.contains("27b") || hint_lower.contains("32b"));
-        let no_think = messages
-            .iter()
-            .any(|m| (m.role == "user" || m.role == "system") && m.content.contains("/no_think"))
+        let no_think = hint_lower.contains("__hypura_no_think__")
+            || messages
+                .iter()
+                .any(|m| (m.role == "user" || m.role == "system") && m.content.contains("/no_think"))
             || is_dense_heavy_tool_turn;
         let is_coder_non_thinking = (hint_lower.contains("qwen3-coder") || hint_lower.contains("qwen3_coder"))
             && !hint_lower.contains("<think>");
 
         if let Some(arr) = tools_slice {
             prompt.push_str("<|im_start|>system\n");
+            if is_qwen4 && no_think {
+                prompt.push_str("Reasoning effort is set to off.\n\n");
+            }
             prompt.push_str("# Tools\n\nYou have access to the following functions:\n\n<tools>");
             for tool in arr {
                 let normalized = if tool.get("function").is_some() {
@@ -389,8 +395,13 @@ fn format_qwen_chat_prompt(
             prompt.push_str("<|im_end|>\n");
         } else if let Some(sys) = base_system {
             prompt.push_str("<|im_start|>system\n");
+            if is_qwen4 && no_think {
+                prompt.push_str("Reasoning effort is set to off.\n\n");
+            }
             prompt.push_str(sys);
             prompt.push_str("<|im_end|>\n");
+        } else if is_qwen4 && no_think {
+            prompt.push_str("<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n");
         }
 
         let mut i = 0;
@@ -3229,5 +3240,21 @@ mod tests {
         let (text, calls) = parse_tool_calls(raw_text);
         assert!(calls.is_none());
         assert_eq!(text.trim(), "2 + 2 equals 4.");
+    }
+
+    #[test]
+    fn test_qwen4_xml_prompt_and_no_think() {
+        let msgs = vec![ChatMessage {
+            role: "user".into(),
+            content: "What is 2 + 2?".into(),
+            ..Default::default()
+        }];
+        let prompt = format_chat_prompt(
+            &msgs,
+            None,
+            Some("qwen4exp qwen4-35b-a3b __hypura_no_think__"),
+        );
+        assert!(prompt.contains("Reasoning effort is set to off."));
+        assert!(prompt.ends_with("<|im_start|>assistant\n<think>\n\n</think>\n\n"));
     }
 }
