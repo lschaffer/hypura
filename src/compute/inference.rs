@@ -26,6 +26,20 @@ pub struct GeneratedToken {
     pub is_eog: bool,
 }
 
+/// Real-time prompt prefill progress emitted during long prompt evaluations so
+/// streaming clients and the Dashboard UI can display progress instead of silence.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrefillProgress {
+    pub phase: String,
+    pub processed_tokens: usize,
+    pub total_tokens: usize,
+    pub reused_tokens: usize,
+    pub percent: f64,
+    pub tok_per_sec: f64,
+    pub elapsed_secs: f64,
+    pub eta_secs: f64,
+}
+
 /// Configuration for an inference session.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InferenceConfig {
@@ -349,6 +363,8 @@ pub struct GenerateFromLoadedParams<'a> {
     pub telemetry: Arc<TelemetryEmitter>,
     /// Optional raw encoded image buffers (PNG/JPEG/etc.) matching `<__media__>` markers in `prompt`.
     pub images: &'a [Vec<u8>],
+    /// Optional channel for streaming real-time prompt prefill progress to HTTP clients / Dashboard.
+    pub progress_tx: Option<mpsc::UnboundedSender<PrefillProgress>>,
 }
 
 /// Load a model once for repeated generation (server use case).
@@ -481,11 +497,33 @@ pub fn load_model(
             .map(|m| if m.num_heads > 0 { m.embedding_dim as u64 / m.num_heads as u64 } else { 0 })
             .unwrap_or(0);
         let num_kv_heads = metadata_for_budget.as_ref().map(|m| m.num_kv_heads).unwrap_or(0);
+        let is_linear_attn_hybrid = metadata_for_budget
+            .as_ref()
+            .map(|m| {
+                let a = m.architecture.to_lowercase();
+                a.contains("qwen35")
+                    || a.contains("qwen3next")
+                    || a.contains("qwen4")
+                    || a.contains("nemotron_h")
+                    || a.contains("falcon-h1")
+                    || a.contains("granitehybrid")
+                    || a.contains("plamo2")
+                    || a.contains("delta")
+                    || a.contains("mamba")
+                    || a.contains("rwkv")
+                    || a.contains("jamba")
+            })
+            .unwrap_or(false);
+        let effective_kv_layers = if is_linear_attn_hybrid {
+            (num_layers / 4).max(1)
+        } else {
+            num_layers
+        };
         let memory_budget = MemoryBudget::compute(
             total_ram,
             gpu_bytes,
             false,
-            num_layers,
+            effective_kv_layers,
             num_kv_heads,
             head_dim,
             config.n_ctx,
@@ -922,6 +960,7 @@ pub fn generate_from_loaded(
         token_tx,
         telemetry,
         images,
+        progress_tx,
     } = params;
 
     if token_tx.is_closed() {
@@ -984,12 +1023,12 @@ pub fn generate_from_loaded(
         // Release previous Metal KV buffers first so old and new contexts never coexist
         loaded.cached_session = None;
 
-        // Pre-allocate up to min(n_ctx_limit, 32768) right from Turn 1 (since
-        // `compute_gpu_budget` already reserved the KV headroom for `n_ctx_limit`),
-        // avoiding repeated mid-session context teardown + full re-prefill as
-        // coding-agent prompts grow from 2k -> 14k -> 24k tokens.
-        let alloc_ctx = effective_ctx
-            .saturating_add(4096)
+        // Pre-allocate up to min(n_ctx_limit, 32768) right from Turn 1 and round larger
+        // allocations to 16K buckets (49152, 65536, 81920, ...) so growing coding-agent
+        // sessions avoid repeated mid-session context teardown + full re-prefill.
+        let desired_ctx = effective_ctx.saturating_add(4096);
+        let bucketed_ctx = desired_ctx.div_ceil(16384).saturating_mul(16384);
+        let alloc_ctx = bucketed_ctx
             .max(n_ctx_limit.min(32768))
             .min(n_ctx_limit)
             .max(effective_ctx);
@@ -1279,6 +1318,35 @@ pub fn generate_from_loaded(
 
     let prompt_start = Instant::now();
     let batch_size = n_batch as usize;
+    let total_eval_len = eval_tokens.len();
+
+    if let Some(ref ptx) = progress_tx {
+        if reused_len > 0 && tokens_to_decode > 0 {
+            let pct = (reused_len as f64 / total_eval_len.max(1) as f64) * 100.0;
+            let _ = ptx.send(PrefillProgress {
+                phase: "cache_hit".into(),
+                processed_tokens: 0,
+                total_tokens: tokens_to_decode,
+                reused_tokens: reused_len,
+                percent: pct,
+                tok_per_sec: 0.0,
+                elapsed_secs: 0.0,
+                eta_secs: 0.0,
+            });
+        } else if tokens_to_decode > batch_size {
+            let _ = ptx.send(PrefillProgress {
+                phase: "prefill".into(),
+                processed_tokens: 0,
+                total_tokens: tokens_to_decode,
+                reused_tokens: reused_len,
+                percent: 0.0,
+                tok_per_sec: 0.0,
+                elapsed_secs: 0.0,
+                eta_secs: 0.0,
+            });
+        }
+    }
+
     let mut prefill_err: Option<anyhow::Error> = None;
     if prompt_eval_override_ms.is_none() {
         let session = loaded.cached_session.as_mut().unwrap();
@@ -1296,14 +1364,34 @@ pub fn generate_from_loaded(
                 if tokens_to_decode > batch_size {
                     let chunk_secs = chunk_start.elapsed().as_secs_f64().max(1e-6);
                     let total_secs = prompt_start.elapsed().as_secs_f64().max(1e-6);
+                    let avg_tps = decoded_so_far as f64 / total_secs;
                     tracing::info!(
                         "Prefill progress: {}/{} tokens (chunk {:.1} tok/s, avg {:.1} tok/s, {:.1}s elapsed)",
                         decoded_so_far,
                         tokens_to_decode,
                         chunk.len() as f64 / chunk_secs,
-                        decoded_so_far as f64 / total_secs,
+                        avg_tps,
                         total_secs
                     );
+                    if let Some(ref ptx) = progress_tx {
+                        let remaining_toks = tokens_to_decode.saturating_sub(decoded_so_far);
+                        let eta_secs = if avg_tps > 0.0 {
+                            remaining_toks as f64 / avg_tps
+                        } else {
+                            0.0
+                        };
+                        let pct = (decoded_so_far as f64 / tokens_to_decode.max(1) as f64) * 100.0;
+                        let _ = ptx.send(PrefillProgress {
+                            phase: "prefill".into(),
+                            processed_tokens: decoded_so_far,
+                            total_tokens: tokens_to_decode,
+                            reused_tokens: reused_len,
+                            percent: pct,
+                            tok_per_sec: avg_tps,
+                            elapsed_secs: total_secs,
+                            eta_secs,
+                        });
+                    }
                 }
             }
             Ok(())
@@ -1432,6 +1520,21 @@ pub fn generate_from_loaded(
         prefill_tps,
         sampling.max_tokens
     );
+
+    if let Some(ref ptx) = progress_tx {
+        if tokens_to_decode > batch_size || reused_len > 0 {
+            let _ = ptx.send(PrefillProgress {
+                phase: "prefill_done".into(),
+                processed_tokens: tokens_to_decode,
+                total_tokens: tokens_to_decode,
+                reused_tokens: reused_len,
+                percent: 100.0,
+                tok_per_sec: prefill_tps,
+                elapsed_secs: prompt_ms / 1000.0,
+                eta_secs: 0.0,
+            });
+        }
+    }
 
     if token_tx.is_closed() {
         tracing::info!("Client disconnected after prompt prefill; aborting generation");
@@ -2177,6 +2280,7 @@ pub fn generate_with_nvme_scheduling(
                 token_tx,
                 telemetry,
                 images: &[],
+                progress_tx: None,
             },
         );
     }

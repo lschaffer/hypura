@@ -97,13 +97,39 @@ impl DiskKvCache {
         out
     }
 
-    fn key_prefix(model_key: &str, n_ctx: u32, kv_quant: &str) -> String {
+    /// Context-independent cache key prefix (`{model}_q{kv_quant}_`).
+    /// `llama_state_seq_save_file` only stores cells `0..n_tokens` + recurrent state, so
+    /// a saved prefix can be restored into any larger `n_ctx` as the conversation grows.
+    fn key_prefix(model_key: &str, kv_quant: &str) -> String {
         format!(
-            "{}_c{}_q{}_",
+            "{}_q{}_",
             Self::sanitize_key(model_key),
-            n_ctx,
             Self::sanitize_key(kv_quant),
         )
+    }
+
+    /// Match both current (`{model}_q{kv_quant}_...`) and legacy (`{model}_c<ctx>_q{kv_quant}_...`)
+    /// cache filenames so previously persisted snapshots remain reusable across upgrades.
+    fn matches_key(fname: &str, model_key: &str, kv_quant: &str) -> bool {
+        let model_part = Self::sanitize_key(model_key);
+        let quant_part = format!("_q{}_", Self::sanitize_key(kv_quant));
+        let Some(rest) = fname.strip_prefix(&model_part) else {
+            return false;
+        };
+        if rest.starts_with(&quant_part) {
+            return true;
+        }
+        // Legacy format: `_c<digits>_q{kv_quant}_...`
+        if let Some(after_c) = rest.strip_prefix("_c") {
+            let digits_end = after_c
+                .bytes()
+                .take_while(|b| b.is_ascii_digit())
+                .count();
+            if digits_end > 0 && after_c[digits_end..].starts_with(&quant_part) {
+                return true;
+            }
+        }
+        false
     }
 
     fn token_hash(tokens: &[i32]) -> u64 {
@@ -136,7 +162,6 @@ impl DiskKvCache {
             return None;
         }
         let rd = std::fs::read_dir(&self.dir).ok()?;
-        let prefix = Self::key_prefix(model_key, n_ctx, kv_quant);
         let max_reusable = eval_tokens.len().saturating_sub(1);
 
         let mut best: Option<DiskKvHit> = None;
@@ -149,7 +174,7 @@ impl DiskKvCache {
             let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            if !fname.starts_with(&prefix) {
+            if !Self::matches_key(fname, model_key, kv_quant) {
                 continue;
             }
             let kv_path = path.with_extension("kv");
@@ -159,7 +184,7 @@ impl DiskKvCache {
             let Ok(saved_tokens) = read_tokens_sidecar(&path) else {
                 continue;
             };
-            if saved_tokens.len() < MIN_DISK_KV_TOKENS {
+            if saved_tokens.len() < MIN_DISK_KV_TOKENS || saved_tokens.len() >= n_ctx as usize {
                 continue;
             }
 
@@ -210,9 +235,10 @@ impl DiskKvCache {
         }
         std::fs::create_dir_all(&self.dir)?;
 
+        let _ = n_ctx; // Cache keys are n_ctx-independent; restore checks saved_tokens.len() < n_ctx.
         let stem = format!(
             "{}{:016x}",
-            Self::key_prefix(model_key, n_ctx, kv_quant),
+            Self::key_prefix(model_key, kv_quant),
             Self::token_hash(tokens),
         );
         let kv_path = self.dir.join(format!("{stem}.kv"));
@@ -408,13 +434,25 @@ mod tests {
             .unwrap();
         assert!(saved.is_some());
 
-        // Exact prefix match works for hybrid models (`exact_prefix_only = true`)
+        // Exact prefix match works across growing `n_ctx` (e.g. 16384 -> 65536)
         let mut query_tokens = sys_tokens.clone();
         query_tokens.extend_from_slice(&[900, 901, 902]);
         let hit = cache
-            .find_best_prefix("Qwen4-35B-A3B", 16384, "Q8_0", &query_tokens, true)
-            .expect("expected exact prefix hit");
+            .find_best_prefix("Qwen4-35B-A3B", 65536, "Q8_0", &query_tokens, true)
+            .expect("expected exact prefix hit across larger n_ctx");
         assert_eq!(hit.common_len, 300);
+
+        // Snapshot larger than target context is safely skipped
+        assert!(cache
+            .find_best_prefix("Qwen4-35B-A3B", 300, "Q8_0", &query_tokens, true)
+            .is_none());
+
+        // Legacy `_c<ctx>_q<quant>_` filenames match cleanly
+        assert!(DiskKvCache::matches_key(
+            "Qwen4_35B_A3B_c49055_qSome_Q8_0__4723ec8620f796c8.tok",
+            "Qwen4 35B A3B",
+            "Some(Q8_0)",
+        ));
 
         // Diverging suffix works for pure-attention (`exact_prefix_only = false`)
         let mut alt_query: Vec<i32> = (0..280).collect();

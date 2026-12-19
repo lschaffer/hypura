@@ -8,7 +8,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::compute::inference::{GenerateFromLoadedParams, GenerationResult};
+use crate::compute::inference::{GenerateFromLoadedParams, GenerationResult, PrefillProgress};
 use crate::server::chat::format_chat_prompt;
 use crate::server::manager::ModelManager;
 use crate::server::ollama_types::*;
@@ -21,6 +21,7 @@ use tower_http::cors::{Any, CorsLayer};
 pub struct AppState {
     pub manager: Arc<std::sync::Mutex<ModelManager>>,
     pub telemetry: Arc<TelemetryEmitter>,
+    pub live_prefill: Arc<std::sync::Mutex<Option<PrefillProgress>>>,
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
@@ -307,6 +308,7 @@ async fn generate_handler(
             token_tx,
             telemetry,
             images: &[],
+            progress_tx: None,
         };
         let result = crate::compute::inference::generate_from_loaded(&mut model, params);
         match result {
@@ -417,6 +419,7 @@ async fn chat_handler(
             token_tx,
             telemetry,
             images: &[],
+            progress_tx: None,
         };
         let result = crate::compute::inference::generate_from_loaded(&mut model, params);
         match result {
@@ -737,8 +740,11 @@ async fn v1_chat_completions_handler(
     }
 
     let (token_tx, token_rx) = mpsc::unbounded_channel();
+    let (progress_tx, progress_rx) = mpsc::unbounded_channel::<PrefillProgress>();
     let (result_tx, result_rx) = oneshot::channel::<GenerationResult>();
     let telemetry = state.telemetry.clone();
+    let live_prefill_for_stream = state.live_prefill.clone();
+    let live_prefill_for_task = state.live_prefill.clone();
     let tools_disabled = req
         .tool_choice
         .as_ref()
@@ -796,8 +802,12 @@ async fn v1_chat_completions_handler(
             token_tx,
             telemetry,
             images: &decoded_images,
+            progress_tx: if is_streaming { Some(progress_tx) } else { None },
         };
         let result = crate::compute::inference::generate_from_loaded(&mut model, params);
+        if let Ok(mut guard) = live_prefill_for_task.lock() {
+            *guard = None;
+        }
         match result {
             Ok(gen_result) => {
                 let prefill_tps = if gen_result.prompt_eval_ms > 0.0 {
@@ -817,9 +827,11 @@ async fn v1_chat_completions_handler(
     });
 
     if req.stream {
-        let body = streaming::sse_openai_chat_stream(
+        let body = streaming::sse_openai_chat_stream_with_progress(
             model_name,
             token_rx,
+            Some(progress_rx),
+            Some(live_prefill_for_stream),
             result_rx,
             chat_id,
             created,
@@ -961,6 +973,7 @@ async fn v1_completions_handler(
             token_tx,
             telemetry,
             images: &[],
+            progress_tx: None,
         };
         let result = crate::compute::inference::generate_from_loaded(&mut model, params);
         match result {
@@ -1034,6 +1047,11 @@ fn uuid_simple() -> String {
 
 async fn hypura_status_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
     let (disk_kv_entries, disk_kv_bytes) = crate::cache::disk_kv::DiskKvCache::default_cache().stats();
+    let live_prefill = state
+        .live_prefill
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
     let mgr = state.manager.lock().unwrap();
     let last_tok_per_sec = mgr.last_gen_tok_per_sec;
     let last_prefill_tok_per_sec = mgr.last_prefill_tok_per_sec;
@@ -1066,6 +1084,7 @@ async fn hypura_status_handler(State(state): State<Arc<AppState>>) -> Json<serde
             "disk_kv_entries": disk_kv_entries,
             "disk_kv_bytes": disk_kv_bytes,
             "vision_enabled": vision_enabled,
+            "prefill_progress": live_prefill,
         }))
     } else {
         Json(serde_json::json!({
@@ -1085,6 +1104,7 @@ async fn hypura_status_handler(State(state): State<Arc<AppState>>) -> Json<serde
             "disk_kv_entries": disk_kv_entries,
             "disk_kv_bytes": disk_kv_bytes,
             "vision_enabled": false,
+            "prefill_progress": live_prefill,
         }))
     }
 }

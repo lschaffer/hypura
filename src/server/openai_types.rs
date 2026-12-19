@@ -300,6 +300,8 @@ pub struct OpenAIChatChunkResponse {
     pub created: u64,
     pub model: String,
     pub choices: Vec<OpenAIChatChunkChoice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hypura_status: Option<crate::compute::inference::PrefillProgress>,
 }
 
 #[derive(Debug, Serialize)]
@@ -315,6 +317,8 @@ pub struct OpenAIChatDelta {
     pub role: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_content: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_calls: Option<Vec<OpenAIToolCall>>,
 }

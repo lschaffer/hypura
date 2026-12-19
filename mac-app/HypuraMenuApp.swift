@@ -23,6 +23,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     let keyContext = "hypura_context"
     let keyIdleTimeout = "hypura_idle_timeout"
     let keyKvQuant = "hypura_kv_quant"
+    let keyStreamPrefillReasoning = "hypura_stream_prefill_reasoning"
 
     func folderHasModels(_ path: String) -> Bool {
         let fm = FileManager.default
@@ -113,12 +114,25 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    var streamPrefillReasoning: Bool {
+        get {
+            if UserDefaults.standard.object(forKey: keyStreamPrefillReasoning) == nil {
+                return true
+            }
+            return UserDefaults.standard.bool(forKey: keyStreamPrefillReasoning)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: keyStreamPrefillReasoning)
+        }
+    }
+
     // UI elements in settings window
     var modelsDirField: NSTextField?
     var portField: NSTextField?
     var contextPopup: NSPopUpButton?
     var idleTimeoutField: NSTextField?
     var kvQuantPopup: NSPopUpButton?
+    var prefillReasoningCheckbox: NSButton?
     var statusLabel: NSTextField?
     var toggleServerButton: NSButton?
 
@@ -235,6 +249,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         task.arguments = args
+        var env = ProcessInfo.processInfo.environment
+        env["HYPURA_STREAM_PREFILL_REASONING"] = streamPrefillReasoning ? "1" : "0"
+        task.environment = env
 
         let logPath = "/tmp/hypura.log"
         if !fm.fileExists(atPath: logPath) {
@@ -390,6 +407,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             modelsDirField?.stringValue = modelsDir
             portField?.stringValue = "\(port)"
             idleTimeoutField?.stringValue = "\(idleTimeout)"
+            prefillReasoningCheckbox?.state = streamPrefillReasoning ? .on : .off
             updateStatusUI()
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
@@ -397,7 +415,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 480, height: 320),
+            contentRect: NSRect(x: 0, y: 0, width: 480, height: 356),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -406,62 +424,62 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         window.center()
         window.isReleasedWhenClosed = false
 
-        let contentView = NSView(frame: NSRect(x: 0, y: 0, width: 480, height: 320))
+        let contentView = NSView(frame: NSRect(x: 0, y: 0, width: 480, height: 356))
 
         // 1. Status label
         let isRunning = process?.isRunning ?? false
         let status = NSTextField(labelWithString: isRunning ? "🟢 Running on port \(port)" : "🔴 Server Stopped")
-        status.frame = NSRect(x: 20, y: 275, width: 280, height: 24)
+        status.frame = NSRect(x: 20, y: 311, width: 280, height: 24)
         status.font = NSFont.boldSystemFont(ofSize: 14)
         contentView.addSubview(status)
         self.statusLabel = status
 
         // Toggle Server Button
         let toggleBtn = NSButton(title: isRunning ? "Stop Server" : "Start Server", target: self, action: #selector(toggleServerAction))
-        toggleBtn.frame = NSRect(x: 320, y: 272, width: 140, height: 28)
+        toggleBtn.frame = NSRect(x: 320, y: 308, width: 140, height: 28)
         toggleBtn.bezelStyle = .rounded
         contentView.addSubview(toggleBtn)
         self.toggleServerButton = toggleBtn
 
         // Separator
-        let sep = NSBox(frame: NSRect(x: 20, y: 260, width: 440, height: 1))
+        let sep = NSBox(frame: NSRect(x: 20, y: 296, width: 440, height: 1))
         sep.boxType = .separator
         contentView.addSubview(sep)
 
         // 2. Models Folder
         let modelsLabel = NSTextField(labelWithString: "Models Directory:")
-        modelsLabel.frame = NSRect(x: 20, y: 225, width: 140, height: 20)
+        modelsLabel.frame = NSRect(x: 20, y: 261, width: 140, height: 20)
         modelsLabel.alignment = .right
         contentView.addSubview(modelsLabel)
 
-        let modelsField = NSTextField(frame: NSRect(x: 170, y: 223, width: 200, height: 24))
+        let modelsField = NSTextField(frame: NSRect(x: 170, y: 259, width: 200, height: 24))
         modelsField.stringValue = modelsDir
         contentView.addSubview(modelsField)
         self.modelsDirField = modelsField
 
         let browseBtn = NSButton(title: "Browse...", target: self, action: #selector(browseFolderAction))
-        browseBtn.frame = NSRect(x: 375, y: 221, width: 85, height: 28)
+        browseBtn.frame = NSRect(x: 375, y: 257, width: 85, height: 28)
         browseBtn.bezelStyle = .rounded
         contentView.addSubview(browseBtn)
 
         // 3. Port
         let portLabel = NSTextField(labelWithString: "Server Port:")
-        portLabel.frame = NSRect(x: 20, y: 185, width: 140, height: 20)
+        portLabel.frame = NSRect(x: 20, y: 221, width: 140, height: 20)
         portLabel.alignment = .right
         contentView.addSubview(portLabel)
 
-        let pField = NSTextField(frame: NSRect(x: 170, y: 183, width: 100, height: 24))
+        let pField = NSTextField(frame: NSRect(x: 170, y: 219, width: 100, height: 24))
         pField.stringValue = "\(port)"
         contentView.addSubview(pField)
         self.portField = pField
 
         // 4. Context Size
         let ctxLabel = NSTextField(labelWithString: "Context Size:")
-        ctxLabel.frame = NSRect(x: 20, y: 145, width: 140, height: 20)
+        ctxLabel.frame = NSRect(x: 20, y: 181, width: 140, height: 20)
         ctxLabel.alignment = .right
         contentView.addSubview(ctxLabel)
 
-        let ctxPopup = NSPopUpButton(frame: NSRect(x: 170, y: 143, width: 200, height: 26), pullsDown: false)
+        let ctxPopup = NSPopUpButton(frame: NSRect(x: 170, y: 179, width: 200, height: 26), pullsDown: false)
         ctxPopup.addItems(withTitles: Self.contextSizeOptions.map { $0.label })
         if let idx = Self.contextSizeOptions.firstIndex(where: { $0.value == defaultContext }) {
             ctxPopup.selectItem(at: idx)
@@ -473,22 +491,22 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         // 5. Idle Timeout
         let timeoutLabel = NSTextField(labelWithString: "Idle Timeout (sec):")
-        timeoutLabel.frame = NSRect(x: 20, y: 105, width: 140, height: 20)
+        timeoutLabel.frame = NSRect(x: 20, y: 141, width: 140, height: 20)
         timeoutLabel.alignment = .right
         contentView.addSubview(timeoutLabel)
 
-        let tField = NSTextField(frame: NSRect(x: 170, y: 103, width: 100, height: 24))
+        let tField = NSTextField(frame: NSRect(x: 170, y: 139, width: 100, height: 24))
         tField.stringValue = "\(idleTimeout)"
         contentView.addSubview(tField)
         self.idleTimeoutField = tField
 
         // 6. KV Quantization
         let kvLabel = NSTextField(labelWithString: "KV Cache Quant:")
-        kvLabel.frame = NSRect(x: 20, y: 65, width: 140, height: 20)
+        kvLabel.frame = NSRect(x: 20, y: 101, width: 140, height: 20)
         kvLabel.alignment = .right
         contentView.addSubview(kvLabel)
 
-        let kvPopup = NSPopUpButton(frame: NSRect(x: 170, y: 63, width: 220, height: 26), pullsDown: false)
+        let kvPopup = NSPopUpButton(frame: NSRect(x: 170, y: 99, width: 220, height: 26), pullsDown: false)
         kvPopup.addItems(withTitles: ["q8_0 (Recommended)", "q4_0 (Low Memory)", "f16 (Full Precision)"])
         switch kvQuant {
         case "q4_0": kvPopup.selectItem(at: 1)
@@ -497,6 +515,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
         contentView.addSubview(kvPopup)
         self.kvQuantPopup = kvPopup
+
+        // 7. Stream Prefill Progress checkbox
+        let prefillCb = NSButton(checkboxWithTitle: "Stream prefill progress to client (reasoning_content)", target: nil, action: nil)
+        prefillCb.frame = NSRect(x: 170, y: 63, width: 300, height: 22)
+        prefillCb.state = streamPrefillReasoning ? .on : .off
+        contentView.addSubview(prefillCb)
+        self.prefillReasoningCheckbox = prefillCb
 
         // 7. Save & Restart Button
         let logBtn = NSButton(title: "Log Window...", target: self, action: #selector(openLogWindow))
@@ -559,6 +584,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             case 2: self.kvQuant = "f16"
             default: self.kvQuant = "q8_0"
             }
+        }
+        if let cb = prefillReasoningCheckbox {
+            self.streamPrefillReasoning = (cb.state == .on)
         }
 
         restartServer()
@@ -1069,7 +1097,18 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
                 let tpsStr = tps > 0 ? String(format: "%.1f tok/s", tps) : "— tok/s"
                 let ptpsStr = ptps > 0 ? String(format: "%.1f tok/s", ptps) : "— tok/s"
-                self.dashSpeedLabel?.stringValue = "Generation: \(tpsStr)    |    Prefill: \(ptpsStr)"
+                if let prefill = json["prefill_progress"] as? [String: Any],
+                   let proc = prefill["processed_tokens"] as? Int,
+                   let tot = prefill["total_tokens"] as? Int,
+                   tot > 0 {
+                    let pct = (prefill["percent"] as? NSNumber)?.doubleValue ?? 0
+                    let rate = (prefill["tok_per_sec"] as? NSNumber)?.doubleValue ?? 0
+                    let eta = Int(((prefill["eta_secs"] as? NSNumber)?.doubleValue ?? 0).rounded())
+                    let etaStr = eta >= 60 ? "\(eta / 60)m \(eta % 60)s" : "\(eta)s"
+                    self.dashSpeedLabel?.stringValue = String(format: "⏳ Prefilling: %d/%d (%.0f%%)  •  %.1f tok/s  •  ETA %@", proc, tot, pct, rate, etaStr)
+                } else {
+                    self.dashSpeedLabel?.stringValue = "Generation: \(tpsStr)    |    Prefill: \(ptpsStr)"
+                }
 
                 let totalB = max(gpuB + ramB + nvmeB, 1.0)
                 let gb = 1024.0 * 1024.0 * 1024.0

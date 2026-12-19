@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
@@ -5,7 +6,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::{interval_at, Instant as TokioInstant, MissedTickBehavior};
 use tokio_stream::wrappers::ReceiverStream;
 
-use crate::compute::inference::{GeneratedToken, GenerationResult};
+use crate::compute::inference::{GeneratedToken, GenerationResult, PrefillProgress};
 use crate::server::ollama_types::*;
 
 /// Interval for keep-alive heartbeats during long prompt prefills, `<thought>` blocks,
@@ -553,19 +554,90 @@ fn make_chat_chunk(model_name: &str, content: String, done: bool) -> String {
     line
 }
 
+fn stream_prefill_reasoning_enabled() -> bool {
+    match std::env::var("HYPURA_STREAM_PREFILL_REASONING") {
+        Ok(v) => !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no"),
+        Err(_) => true,
+    }
+}
+
+fn format_eta(secs: f64) -> String {
+    let total = secs.round().max(0.0) as u64;
+    if total >= 60 {
+        format!("{}m {}s", total / 60, total % 60)
+    } else {
+        format!("{}s", total)
+    }
+}
+
+fn format_prefill_reasoning_line(p: &PrefillProgress) -> String {
+    match p.phase.as_str() {
+        "cache_hit" => format!(
+            "[Hypura] Restored {} cached prefix tokens — prefilling {} new tokens...\n",
+            p.reused_tokens, p.total_tokens
+        ),
+        "prefill_done" => format!(
+            "[Hypura] Prefill complete ({} tokens in {:.1}s, {:.1} tok/s) — generating response...\n\n",
+            p.total_tokens, p.elapsed_secs, p.tok_per_sec
+        ),
+        _ => {
+            if p.processed_tokens == 0 {
+                format!(
+                    "[Hypura] Prefilling {} prompt tokens...\n",
+                    p.total_tokens
+                )
+            } else {
+                format!(
+                    "[Hypura] Prefill: {}/{} tokens ({:.0}%, {:.1} tok/s, ETA ~{})\n",
+                    p.processed_tokens,
+                    p.total_tokens,
+                    p.percent,
+                    p.tok_per_sec,
+                    format_eta(p.eta_secs)
+                )
+            }
+        }
+    }
+}
+
 /// Convert a token channel into an SSE streaming body for OpenAI `/v1/chat/completions`.
 pub fn sse_openai_chat_stream(
     model_name: String,
+    token_rx: mpsc::UnboundedReceiver<GeneratedToken>,
+    result_rx: oneshot::Receiver<GenerationResult>,
+    chat_id: String,
+    created: u64,
+) -> Body {
+    sse_openai_chat_stream_with_progress(
+        model_name,
+        token_rx,
+        None,
+        None,
+        result_rx,
+        chat_id,
+        created,
+    )
+}
+
+/// Convert token + optional prefill-progress channels into an SSE streaming body for
+/// OpenAI `/v1/chat/completions`.
+pub fn sse_openai_chat_stream_with_progress(
+    model_name: String,
     mut token_rx: mpsc::UnboundedReceiver<GeneratedToken>,
+    mut progress_rx: Option<mpsc::UnboundedReceiver<PrefillProgress>>,
+    live_prefill: Option<Arc<std::sync::Mutex<Option<PrefillProgress>>>>,
     result_rx: oneshot::Receiver<GenerationResult>,
     chat_id: String,
     created: u64,
 ) -> Body {
     let (tx, rx) = mpsc::channel::<Result<String, std::io::Error>>(64);
+    let emit_reasoning = stream_prefill_reasoning_enabled();
 
     tokio::spawn(async move {
         let mut full_response = String::new();
         let mut filter = ChatStreamFilter::new();
+        let mut last_progress: Option<PrefillProgress> = None;
+        let mut progress_closed = progress_rx.is_none();
 
         // Send initial role chunk
         let initial_chunk = crate::server::openai_types::OpenAIChatChunkResponse {
@@ -578,10 +650,12 @@ pub fn sse_openai_chat_stream(
                 delta: crate::server::openai_types::OpenAIChatDelta {
                     role: Some("assistant".into()),
                     content: None,
+                    reasoning_content: None,
                     tool_calls: None,
                 },
                 finish_reason: None,
             }],
+            hypura_status: None,
         };
         let init_line = format!(
             "data: {}\n\n",
@@ -598,22 +672,80 @@ pub fn sse_openai_chat_stream(
                 biased;
                 _ = tx.closed() => {
                     tracing::info!("Client disconnected from /v1/chat/completions stream; aborting generation");
+                    if let Some(ref lp) = live_prefill {
+                        if let Ok(mut guard) = lp.lock() {
+                            *guard = None;
+                        }
+                    }
                     return;
+                }
+                maybe_prog = async {
+                    match progress_rx.as_mut() {
+                        Some(rx) => rx.recv().await,
+                        None => std::future::pending().await,
+                    }
+                }, if !progress_closed => {
+                    match maybe_prog {
+                        Some(prog) => {
+                            let is_done = prog.phase == "prefill_done";
+                            if let Some(ref lp) = live_prefill {
+                                if let Ok(mut guard) = lp.lock() {
+                                    *guard = if is_done { None } else { Some(prog.clone()) };
+                                }
+                            }
+                            last_progress = if is_done { None } else { Some(prog.clone()) };
+                            let reasoning = if emit_reasoning {
+                                Some(format_prefill_reasoning_line(&prog))
+                            } else {
+                                None
+                            };
+                            let status_chunk = make_openai_chat_chunk_ext(
+                                &chat_id,
+                                &model_name,
+                                created,
+                                None,
+                                reasoning,
+                                None,
+                                None,
+                                Some(prog),
+                            );
+                            if tx.send(Ok(status_chunk)).await.is_err() {
+                                if let Some(ref lp) = live_prefill {
+                                    if let Ok(mut guard) = lp.lock() {
+                                        *guard = None;
+                                    }
+                                }
+                                return;
+                            }
+                            continue;
+                        }
+                        None => {
+                            progress_closed = true;
+                            continue;
+                        }
+                    }
                 }
                 _ = keepalive.tick() => {
                     // Emit an empty-content delta chunk (`data: {...}\n\n`) rather than only
                     // an SSE `: keep-alive` comment so OpenAI SDK / coding-agent stream parsers
                     // yield a chunk and reset their application-level per-chunk inactivity timer
-                    // while `<think>...</think>` and `<tool_call>...</tool_call>` are buffered.
-                    let hb_chunk = make_openai_chat_chunk(
+                    // while prefill, `<think>...</think>`, and `<tool_call>...</tool_call>` run.
+                    let hb_chunk = make_openai_chat_chunk_ext(
                         &chat_id,
                         &model_name,
                         created,
                         Some(String::new()),
                         None,
                         None,
+                        None,
+                        last_progress.clone(),
                     );
                     if tx.send(Ok(hb_chunk)).await.is_err() {
+                        if let Some(ref lp) = live_prefill {
+                            if let Ok(mut guard) = lp.lock() {
+                                *guard = None;
+                            }
+                        }
                         return;
                     }
                     continue;
@@ -623,6 +755,15 @@ pub fn sse_openai_chat_stream(
                     None => break,
                 },
             };
+
+            if last_progress.is_some() {
+                last_progress = None;
+                if let Some(ref lp) = live_prefill {
+                    if let Ok(mut guard) = lp.lock() {
+                        *guard = None;
+                    }
+                }
+            }
 
             full_response.push_str(&token.text);
 
@@ -709,6 +850,11 @@ pub fn sse_openai_chat_stream(
             let _ = tx.send(Ok(finish_chunk)).await;
         }
 
+        if let Some(ref lp) = live_prefill {
+            if let Ok(mut guard) = lp.lock() {
+                *guard = None;
+            }
+        }
         let _ = tx.send(Ok("data: [DONE]\n\n".into())).await;
     });
 
@@ -723,6 +869,29 @@ fn make_openai_chat_chunk(
     tool_calls: Option<Vec<crate::server::openai_types::OpenAIToolCall>>,
     finish_reason: Option<String>,
 ) -> String {
+    make_openai_chat_chunk_ext(
+        chat_id,
+        model_name,
+        created,
+        content,
+        None,
+        tool_calls,
+        finish_reason,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_openai_chat_chunk_ext(
+    chat_id: &str,
+    model_name: &str,
+    created: u64,
+    content: Option<String>,
+    reasoning_content: Option<String>,
+    tool_calls: Option<Vec<crate::server::openai_types::OpenAIToolCall>>,
+    finish_reason: Option<String>,
+    hypura_status: Option<PrefillProgress>,
+) -> String {
     let chunk = crate::server::openai_types::OpenAIChatChunkResponse {
         id: chat_id.to_string(),
         object: "chat.completion.chunk",
@@ -733,10 +902,12 @@ fn make_openai_chat_chunk(
             delta: crate::server::openai_types::OpenAIChatDelta {
                 role: None,
                 content,
+                reasoning_content,
                 tool_calls,
             },
             finish_reason,
         }],
+        hypura_status,
     };
     format!("data: {}\n\n", serde_json::to_string(&chunk).unwrap_or_default())
 }
@@ -939,5 +1110,69 @@ mod tests {
         assert_eq!(f2.push("[/THINK][TOOL_"), None);
         assert_eq!(f2.push("CALLS]ls[ARGS]{}"), None);
         assert_eq!(f2.finish(), None);
+    }
+
+    #[tokio::test]
+    async fn test_sse_openai_streams_prefill_progress_and_hypura_status() {
+        let (token_tx, token_rx) = mpsc::unbounded_channel();
+        let (progress_tx, progress_rx) = mpsc::unbounded_channel();
+        let (result_tx, result_rx) = oneshot::channel::<GenerationResult>();
+        let live_prefill = Arc::new(std::sync::Mutex::new(None));
+
+        let body = sse_openai_chat_stream_with_progress(
+            "qwen4-35b-a3b-q4_k_m".into(),
+            token_rx,
+            Some(progress_rx),
+            Some(live_prefill.clone()),
+            result_rx,
+            "chatcmpl-prefill".into(),
+            1700000000,
+        );
+
+        progress_tx
+            .send(PrefillProgress {
+                phase: "prefill".into(),
+                processed_tokens: 10240,
+                total_tokens: 40960,
+                reused_tokens: 0,
+                percent: 25.0,
+                tok_per_sec: 60.0,
+                elapsed_secs: 170.0,
+                eta_secs: 512.0,
+            })
+            .unwrap();
+        progress_tx
+            .send(PrefillProgress {
+                phase: "prefill_done".into(),
+                processed_tokens: 40960,
+                total_tokens: 40960,
+                reused_tokens: 0,
+                percent: 100.0,
+                tok_per_sec: 60.0,
+                elapsed_secs: 682.0,
+                eta_secs: 0.0,
+            })
+            .unwrap();
+        drop(progress_tx);
+
+        token_tx
+            .send(GeneratedToken {
+                text: "Done!".into(),
+                token_id: 1,
+                tok_per_sec: 12.0,
+                is_eog: false,
+            })
+            .unwrap();
+        drop(token_tx);
+        drop(result_tx);
+
+        let bytes = axum::body::to_bytes(body, 64 * 1024).await.unwrap();
+        let sse_text = String::from_utf8(bytes.to_vec()).unwrap();
+
+        assert!(sse_text.contains("\"hypura_status\":{"), "missing hypura_status: {sse_text}");
+        assert!(sse_text.contains("\"processed_tokens\":10240"), "missing processed_tokens: {sse_text}");
+        assert!(sse_text.contains("\"reasoning_content\":\"[Hypura] Prefill: 10240/40960"), "missing reasoning progress: {sse_text}");
+        assert!(sse_text.contains("\"content\":\"Done!\""), "missing final content: {sse_text}");
+        assert!(live_prefill.lock().unwrap().is_none(), "live_prefill should be cleared after stream ends");
     }
 }

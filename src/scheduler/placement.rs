@@ -207,8 +207,14 @@ fn compute_tier_capacities(
     };
     let metal_safe_limit = gpu_max.min(usable);
 
-    let gpu_overhead = if hw.memory.total_bytes <= 24 * 1024 * 1024 * 1024 {
-        3600 * 1024 * 1024
+    let gpu_overhead: u64 = if hw.memory.total_bytes <= 24 * 1024 * 1024 * 1024 {
+        if arch_lower.contains("loop") {
+            3600 * 1024 * 1024
+        } else if metadata.num_layers > 48 || is_linear_attn_hybrid {
+            2400 * 1024 * 1024
+        } else {
+            1800 * 1024 * 1024
+        }
     } else {
         GPU_RUNTIME_OVERHEAD
     };
@@ -451,7 +457,15 @@ fn try_expert_streaming_assign(
         }
     }
 
-    let pool_headroom: u64 = 2 * (1 << 30); // 2.0 GiB reserved for NVMe pool cache & compute headroom
+    // Reserve headroom for the NVMe virtual pool's physical RAM cache & Metal compute
+    // spikes (`caps.gpu_bytes` already subtracted `gpu_overhead` + `kv_headroom`, so
+    // 1.5 GiB additional margin keeps unified memory safely inside Metal's working set
+    // while placing ~26-28/40 MoE layers on GPU on 24 GB Macs).
+    let pool_headroom_mb: u64 = std::env::var("HYPURA_GPU_POOL_HEADROOM_MB")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(1536);
+    let pool_headroom: u64 = pool_headroom_mb * (1 << 20);
     let mut gpu_expert_budget = gpu_remaining.saturating_sub(pool_headroom);
     let mut gpu_expert_bytes: u64 = 0;
     let mut gpu_expert_layers: usize = 0;

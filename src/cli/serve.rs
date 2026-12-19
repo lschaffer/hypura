@@ -42,6 +42,7 @@ async fn run_async(
     let state = Arc::new(AppState {
         manager: Arc::new(std::sync::Mutex::new(manager)),
         telemetry,
+        live_prefill: Arc::new(std::sync::Mutex::new(None)),
     });
 
     if idle_timeout_secs > 0 {
