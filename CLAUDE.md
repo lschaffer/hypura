@@ -8,7 +8,7 @@ Storage-tier-aware LLM inference engine, HTTP server (OpenAI + Ollama APIs), CLI
 
 ## Architecture
 
-- **Cargo workspace:** root `hypura` crate (`v0.3.2`) + `hypura-sys` (C/C++ FFI bindings)
+- **Cargo workspace:** root `hypura` crate (`v0.3.3`) + `hypura-sys` (C/C++ FFI bindings)
 - **llama.cpp:** vendored submodule at `vendor/llama.cpp/` (`e1c548b6b` — native `qwen4`/`qwen4exp`, `libmtmd` vision, NVFP4/MXFP4/TQ1/TQ2, Apple Accelerate AMX BLAS), built via CMake in `hypura-sys/build.rs`
 - **CLI binary:** `hypura` (embedded inside `Hypura.app/Contents/MacOS/hypura-bin`, symlinked to `~/.local/bin/hypura`)
 - **macOS Menu Bar App:** `mac-app/HypuraMenuApp.swift` (pure AppKit, `LSUIElement=true`) — Live Dashboard (`⌘D`), Settings (`⌘,`), Activity Log (`⌘L`), model profile manager, and server lifecycle controls

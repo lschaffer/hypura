@@ -82,7 +82,7 @@ See **[docs/REAL_WORLD_TESTS.md](docs/REAL_WORLD_TESTS.md)** for detailed evalua
 ## 📦 Installation
 
 ### Option 1: Download Signed & Notarized macOS App (Recommended)
-1. Download **`Hypura-v0.3.2-macOS-arm64.dmg`** from **[GitHub Releases](https://github.com/lschaffer/hypura/releases/latest)**.
+1. Download **`Hypura-v0.3.3-macOS-arm64.dmg`** from **[GitHub Releases](https://github.com/lschaffer/hypura/releases/latest)**.
 2. Drag **Hypura** into `/Applications` and launch it — the `⚡` icon appears in your Menu Bar.
 3. Click **Install CLI** in the menu bar to link `~/.local/bin/hypura` for terminal use (`hypura list`, `hypura pull`, `hypura serve`).
 
