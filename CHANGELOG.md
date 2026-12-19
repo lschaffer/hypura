@@ -4,6 +4,13 @@ All notable changes to the **Hypura** project are documented in this file.
 
 ---
 
+## [0.3.3] - 2026-12-19
+
+### 🌐 Local LAN Binding Toggle in macOS Menu Bar Settings
+* **Allow LAN Access (`0.0.0.0`) Setting** (`mac-app/HypuraMenuApp.swift`): Added an **"Allow LAN access (bind 0.0.0.0 instead of 127.0.0.1)"** checkbox in **Hypura Settings (`⌘,`)** so `Hypura.app` passes `--host 0.0.0.0` (or `127.0.0.1` when disabled) to `hypura-bin serve` and displays the active bind address (`0.0.0.0:<port>` / `127.0.0.1:<port>`) in the menu bar and Settings status header.
+
+---
+
 ## [0.3.2] - 2026-12-19
 
 ### ⚡ Context-Independent Disk KV Cache, More Metal GPU MoE Layers & Live SSE Prefill Progress

@@ -6,7 +6,8 @@ Ready-to-paste posts grounded in verified benchmarks on Apple Silicon (M4 Pro 24
 
 ## 1. GitHub Repository Settings (5-Minute Quick Wins)
 - **Description**: `Storage-tier-aware local LLM engine & notarized macOS Menu Bar app for Apple Silicon — run 33.6 GB Qwen 4 at 13.8 tok/s on 24 GB Macs`
-- **Topics**: `apple-silicon`, `local-llm`, `llama-cpp`, `metal`, `moe`, `macos`, `ollama-alternative`, `mcp`, `qwen4`, `rust`, `speculative-decoding`, `openai-compatible`
+- **Topics** (space-separated for GitHub About box):
+  `apple-silicon local-llm llama-cpp metal moe macos ollama-alternative mcp qwen4 rust speculative-decoding openai-compatible nvme gguf coding-agent`
 - **Social Preview Image**: Screenshot of the macOS Menu Bar + Live Dashboard (`⌘D`) showing `qwen4-35b-a3b-q4_k_m`, GPU/RAM/NVMe split bars, and `tok/s`.
 
 ---

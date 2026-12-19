@@ -24,6 +24,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     let keyIdleTimeout = "hypura_idle_timeout"
     let keyKvQuant = "hypura_kv_quant"
     let keyStreamPrefillReasoning = "hypura_stream_prefill_reasoning"
+    let keyAllowLan = "hypura_allow_lan"
 
     func folderHasModels(_ path: String) -> Bool {
         let fm = FileManager.default
@@ -126,6 +127,19 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    var allowLan: Bool {
+        get {
+            return UserDefaults.standard.bool(forKey: keyAllowLan)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: keyAllowLan)
+        }
+    }
+
+    var bindHost: String {
+        return allowLan ? "0.0.0.0" : "127.0.0.1"
+    }
+
     // UI elements in settings window
     var modelsDirField: NSTextField?
     var portField: NSTextField?
@@ -133,6 +147,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var idleTimeoutField: NSTextField?
     var kvQuantPopup: NSPopUpButton?
     var prefillReasoningCheckbox: NSButton?
+    var allowLanCheckbox: NSButton?
     var statusLabel: NSTextField?
     var toggleServerButton: NSButton?
 
@@ -231,6 +246,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         var args = [
             "serve",
+            "--host", bindHost,
             "--port", "\(port)",
             "--context", "\(defaultContext)",
             "--idle-timeout", "\(idleTimeout)",
@@ -330,7 +346,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applyStatusUI(running: Bool) {
-        let statusText = running ? "🟢 Running on port \(port)" : "🔴 Server Stopped"
+        let statusText = running ? "🟢 Running on \(bindHost):\(port)" : "🔴 Server Stopped"
         statusLabel?.stringValue = statusText
         toggleServerButton?.title = running ? "Stop Server" : "Start Server"
         buildMenu(running: running)
@@ -344,7 +360,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(titleItem)
 
         let isRunning = running ?? (process?.isRunning ?? false)
-        let statusText = isRunning ? "🟢 Running on port \(port)" : "🔴 Stopped"
+        let statusText = isRunning ? "🟢 Running on \(bindHost):\(port)" : "🔴 Stopped"
         let statusItem = NSMenuItem(title: statusText, action: nil, keyEquivalent: "")
         statusItem.isEnabled = false
         menu.addItem(statusItem)
@@ -408,6 +424,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             portField?.stringValue = "\(port)"
             idleTimeoutField?.stringValue = "\(idleTimeout)"
             prefillReasoningCheckbox?.state = streamPrefillReasoning ? .on : .off
+            allowLanCheckbox?.state = allowLan ? .on : .off
             updateStatusUI()
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
@@ -415,7 +432,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 480, height: 356),
+            contentRect: NSRect(x: 0, y: 0, width: 490, height: 386),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -424,62 +441,62 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         window.center()
         window.isReleasedWhenClosed = false
 
-        let contentView = NSView(frame: NSRect(x: 0, y: 0, width: 480, height: 356))
+        let contentView = NSView(frame: NSRect(x: 0, y: 0, width: 490, height: 386))
 
         // 1. Status label
         let isRunning = process?.isRunning ?? false
-        let status = NSTextField(labelWithString: isRunning ? "🟢 Running on port \(port)" : "🔴 Server Stopped")
-        status.frame = NSRect(x: 20, y: 311, width: 280, height: 24)
+        let status = NSTextField(labelWithString: isRunning ? "🟢 Running on \(bindHost):\(port)" : "🔴 Server Stopped")
+        status.frame = NSRect(x: 20, y: 341, width: 290, height: 24)
         status.font = NSFont.boldSystemFont(ofSize: 14)
         contentView.addSubview(status)
         self.statusLabel = status
 
         // Toggle Server Button
         let toggleBtn = NSButton(title: isRunning ? "Stop Server" : "Start Server", target: self, action: #selector(toggleServerAction))
-        toggleBtn.frame = NSRect(x: 320, y: 308, width: 140, height: 28)
+        toggleBtn.frame = NSRect(x: 330, y: 338, width: 140, height: 28)
         toggleBtn.bezelStyle = .rounded
         contentView.addSubview(toggleBtn)
         self.toggleServerButton = toggleBtn
 
         // Separator
-        let sep = NSBox(frame: NSRect(x: 20, y: 296, width: 440, height: 1))
+        let sep = NSBox(frame: NSRect(x: 20, y: 326, width: 450, height: 1))
         sep.boxType = .separator
         contentView.addSubview(sep)
 
         // 2. Models Folder
         let modelsLabel = NSTextField(labelWithString: "Models Directory:")
-        modelsLabel.frame = NSRect(x: 20, y: 261, width: 140, height: 20)
+        modelsLabel.frame = NSRect(x: 20, y: 291, width: 140, height: 20)
         modelsLabel.alignment = .right
         contentView.addSubview(modelsLabel)
 
-        let modelsField = NSTextField(frame: NSRect(x: 170, y: 259, width: 200, height: 24))
+        let modelsField = NSTextField(frame: NSRect(x: 170, y: 289, width: 210, height: 24))
         modelsField.stringValue = modelsDir
         contentView.addSubview(modelsField)
         self.modelsDirField = modelsField
 
         let browseBtn = NSButton(title: "Browse...", target: self, action: #selector(browseFolderAction))
-        browseBtn.frame = NSRect(x: 375, y: 257, width: 85, height: 28)
+        browseBtn.frame = NSRect(x: 385, y: 287, width: 85, height: 28)
         browseBtn.bezelStyle = .rounded
         contentView.addSubview(browseBtn)
 
         // 3. Port
         let portLabel = NSTextField(labelWithString: "Server Port:")
-        portLabel.frame = NSRect(x: 20, y: 221, width: 140, height: 20)
+        portLabel.frame = NSRect(x: 20, y: 251, width: 140, height: 20)
         portLabel.alignment = .right
         contentView.addSubview(portLabel)
 
-        let pField = NSTextField(frame: NSRect(x: 170, y: 219, width: 100, height: 24))
+        let pField = NSTextField(frame: NSRect(x: 170, y: 249, width: 100, height: 24))
         pField.stringValue = "\(port)"
         contentView.addSubview(pField)
         self.portField = pField
 
         // 4. Context Size
         let ctxLabel = NSTextField(labelWithString: "Context Size:")
-        ctxLabel.frame = NSRect(x: 20, y: 181, width: 140, height: 20)
+        ctxLabel.frame = NSRect(x: 20, y: 211, width: 140, height: 20)
         ctxLabel.alignment = .right
         contentView.addSubview(ctxLabel)
 
-        let ctxPopup = NSPopUpButton(frame: NSRect(x: 170, y: 179, width: 200, height: 26), pullsDown: false)
+        let ctxPopup = NSPopUpButton(frame: NSRect(x: 170, y: 209, width: 200, height: 26), pullsDown: false)
         ctxPopup.addItems(withTitles: Self.contextSizeOptions.map { $0.label })
         if let idx = Self.contextSizeOptions.firstIndex(where: { $0.value == defaultContext }) {
             ctxPopup.selectItem(at: idx)
@@ -491,22 +508,22 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         // 5. Idle Timeout
         let timeoutLabel = NSTextField(labelWithString: "Idle Timeout (sec):")
-        timeoutLabel.frame = NSRect(x: 20, y: 141, width: 140, height: 20)
+        timeoutLabel.frame = NSRect(x: 20, y: 171, width: 140, height: 20)
         timeoutLabel.alignment = .right
         contentView.addSubview(timeoutLabel)
 
-        let tField = NSTextField(frame: NSRect(x: 170, y: 139, width: 100, height: 24))
+        let tField = NSTextField(frame: NSRect(x: 170, y: 169, width: 100, height: 24))
         tField.stringValue = "\(idleTimeout)"
         contentView.addSubview(tField)
         self.idleTimeoutField = tField
 
         // 6. KV Quantization
         let kvLabel = NSTextField(labelWithString: "KV Cache Quant:")
-        kvLabel.frame = NSRect(x: 20, y: 101, width: 140, height: 20)
+        kvLabel.frame = NSRect(x: 20, y: 131, width: 140, height: 20)
         kvLabel.alignment = .right
         contentView.addSubview(kvLabel)
 
-        let kvPopup = NSPopUpButton(frame: NSRect(x: 170, y: 99, width: 220, height: 26), pullsDown: false)
+        let kvPopup = NSPopUpButton(frame: NSRect(x: 170, y: 129, width: 220, height: 26), pullsDown: false)
         kvPopup.addItems(withTitles: ["q8_0 (Recommended)", "q4_0 (Low Memory)", "f16 (Full Precision)"])
         switch kvQuant {
         case "q4_0": kvPopup.selectItem(at: 1)
@@ -516,9 +533,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         contentView.addSubview(kvPopup)
         self.kvQuantPopup = kvPopup
 
-        // 7. Stream Prefill Progress checkbox
+        // 7. Allow LAN access checkbox
+        let lanCb = NSButton(checkboxWithTitle: "Allow LAN access (bind 0.0.0.0 instead of 127.0.0.1)", target: nil, action: nil)
+        lanCb.frame = NSRect(x: 170, y: 92, width: 310, height: 22)
+        lanCb.state = allowLan ? .on : .off
+        contentView.addSubview(lanCb)
+        self.allowLanCheckbox = lanCb
+
+        // 8. Stream Prefill Progress checkbox
         let prefillCb = NSButton(checkboxWithTitle: "Stream prefill progress to client (reasoning_content)", target: nil, action: nil)
-        prefillCb.frame = NSRect(x: 170, y: 63, width: 300, height: 22)
+        prefillCb.frame = NSRect(x: 170, y: 63, width: 310, height: 22)
         prefillCb.state = streamPrefillReasoning ? .on : .off
         contentView.addSubview(prefillCb)
         self.prefillReasoningCheckbox = prefillCb
@@ -587,6 +611,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if let cb = prefillReasoningCheckbox {
             self.streamPrefillReasoning = (cb.state == .on)
+        }
+        if let lanCb = allowLanCheckbox {
+            self.allowLan = (lanCb.state == .on)
         }
 
         restartServer()

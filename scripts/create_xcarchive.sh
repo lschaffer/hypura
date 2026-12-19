@@ -16,7 +16,7 @@ DIST_DIR="$ROOT_DIR/dist"
 ARCHIVE_PATH="$DIST_DIR/Hypura.xcarchive"
 PRODUCTS_APP_DIR="$ARCHIVE_PATH/Products/Applications"
 VERSION="$(grep '^version' "$ROOT_DIR/Cargo.toml" | head -n1 | cut -d '"' -f 2)"
-export BUILD_NUMBER="${BUILD_NUMBER:-3}"
+export BUILD_NUMBER="${BUILD_NUMBER:-4}"
 TIMESTAMP="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 
 echo "==> Building Hypura.app bundle..."
