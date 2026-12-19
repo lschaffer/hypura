@@ -23,6 +23,9 @@
 
 ![Hypura macOS Menu Bar & Live Dashboard running Qwen4-35B-A3B at 98K context on 24 GB Apple Silicon](docs/images/hypura-dashboard.jpg)
 
+![Hypura Live Dashboard & Activity Log: 34,686/35,649 prefix tokens restored from Disk KV in 177ms, 66.5 tok/s prefill, 10.9 tok/s Qwen 4 generation](docs/images/hypura-disk-kv-live.jpg)
+*Live 22-tool agent turn on a 24 GB Mac mini M4 Pro (`Qwen4-35B-A3B`, 33.6 GiB): **34,686 / 35,649 prefix tokens restored from Disk KV in `177 ms`** (`3,360 tok/s` effective prefill), `66.5 tok/s` new-token prefill (`1024/1024`), accelerating to **`10.9 tok/s`** generation.*
+
 **Hypura** is a high-performance, storage-tier-aware LLM inference engine, CLI, and native macOS Menu Bar application for Apple Silicon (M1–M6).
 
 * **Models that fit in Unified Memory** run at maximum Metal GPU speed — boosted by **Lossless Prompt-Lookup N-gram Speculative Decoding** (up to **2×+ faster** on coding & tool-calling tasks with **0 MB extra VRAM**), fused quantized Flash Attention (`Q8_0`/`Q4_0`), `2048/1024` Metal prefill batches, persistent KV prefix reuse, and Apple Accelerate AMX BLAS.
