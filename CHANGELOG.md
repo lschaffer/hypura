@@ -4,6 +4,17 @@ All notable changes to the **Hypura** project are documented in this file.
 
 ---
 
+## [0.3.2] - 2026-12-19
+
+### ⚡ Context-Independent Disk KV Cache, More Metal GPU MoE Layers & Live SSE Prefill Progress
+* **Context-Independent Disk KV Prefix Cache Reuse** (`src/cache/disk_kv.rs`, `src/compute/inference.rs`): Dropped dynamic `n_ctx` from the Disk KV cache key (`{model}_q{kv_quant}_{hash}`) with backward compatibility for legacy `_c<ctx>_q<quant>_` snapshots, and snapped `alloc_ctx` to **16K buckets** (`32K`, `48K`, `64K`, …) so 35K+ system+tools prefixes restore in `~0.2s` even as sessions grow across context boundaries.
+* **Tighter Hybrid Metal GPU Placement (~26–28/40 MoE Layers on 24 GB Macs)** (`src/scheduler/placement.rs`, `src/compute/inference.rs`): Eliminated double-counted GPU/pool headroom for linear-attention hybrids (`gpu_overhead` `3600 → 2400 MiB`, `pool_headroom` `2048 → 1536 MiB`, tunable via `HYPURA_GPU_POOL_HEADROOM_MB`) and passed hybrid effective KV layer count (`num_layers / 4`) into `MemoryBudget::compute` so RAM expert cache isn't shrunk at 64K–128K context.
+* **Live Prefill Progress Streaming (SSE + Dashboard + Settings Toggle)** (`src/compute/inference.rs`, `src/server/openai_types.rs`, `src/server/streaming.rs`, `src/server/routes.rs`, `mac-app/HypuraMenuApp.swift`):
+  * OpenAI `/v1/chat/completions` streams now emit real-time progress chunks (`hypura_status` JSON + human-readable `[Hypura] Prefill: ...` lines in `delta.reasoning_content`, keeping `delta.content` and tool-call parsing clean).
+  * Added live `prefill_progress` to `GET /api/hypura/status`, live prefill ETA readout in **Dashboard (`⌘D`)**, and a **"Stream prefill progress to client (reasoning_content)"** toggle in **Settings** (`HYPURA_STREAM_PREFILL_REASONING`).
+
+---
+
 ## [0.3.1] - 2026-12-18
 
 ### ⚡ 1024/1024 Hybrid Prefill (~2× Faster), 256K Context UI & Overflow/Parser Stability
