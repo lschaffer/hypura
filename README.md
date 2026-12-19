@@ -8,6 +8,16 @@
    High-speed & storage-tier-aware LLM inference for Apple Silicon
 ```
 
+[![Latest Release](https://img.shields.io/github/v/release/lschaffer/hypura?style=for-the-badge&color=ec6607)](https://github.com/lschaffer/hypura/releases/latest)
+[![Platform](https://img.shields.io/badge/macOS-Apple%20Silicon%20(M1%E2%80%93M4)-black?style=for-the-badge&logo=apple)](https://github.com/lschaffer/hypura/releases/latest)
+[![Notarized](https://img.shields.io/badge/Apple-Signed%20%26%20Notarized-2ea44f?style=for-the-badge)](https://github.com/lschaffer/hypura/releases/latest)
+[![API](https://img.shields.io/badge/API-OpenAI%20%2B%20Ollama-2563eb?style=for-the-badge)](#http-server-openai--ollama-compatible)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](LICENSE)
+
+> **Run 33.6 GiB `Qwen4-35B-A3B` (56.4B params) on a 24 GB Mac mini M4 Pro at `56–68 tok/s` prefill, `9–13.8 tok/s` generation, and `0.2s` Disk KV restore for 35K-token tool prompts** — in a native, notarized macOS Menu Bar app.
+>
+> **[⬇ Download Latest Notarized macOS Installer (`.dmg`)](https://github.com/lschaffer/hypura/releases/latest)**
+
 **Hypura** is a high-performance, storage-tier-aware LLM inference engine, CLI, and native macOS Menu Bar application for Apple Silicon (M1/M2/M3/M4).
 
 * **Models that fit in Unified Memory** run at maximum Metal GPU speed — boosted by **Lossless Prompt-Lookup N-gram Speculative Decoding** (up to **2×+ faster** on coding & tool-calling tasks with **0 MB extra VRAM**), fused quantized Flash Attention (`Q8_0`/`Q4_0`), `2048/1024` Metal prefill batches, persistent KV prefix reuse, and Apple Accelerate AMX BLAS.
@@ -63,8 +73,15 @@ See **[docs/REAL_WORLD_TESTS.md](docs/REAL_WORLD_TESTS.md)** for detailed evalua
 
 ## 📦 Installation
 
-### Option 1: Native macOS Menu Bar App (`Hypura.app` / `.dmg`)
-Build and install the native macOS Menu Bar app (includes embedded binary, Settings UI, Live Log Window, and automatic `~/.local/bin/hypura` CLI symlink):
+### Option 1: Download Signed & Notarized macOS App (Recommended)
+1. Download **`Hypura-v0.3.2-macOS-arm64.dmg`** from **[GitHub Releases](https://github.com/lschaffer/hypura/releases/latest)**.
+2. Drag **Hypura** into `/Applications` and launch it — the `⚡` icon appears in your Menu Bar.
+3. Click **Install CLI** in the menu bar to link `~/.local/bin/hypura` for terminal use (`hypura list`, `hypura pull`, `hypura serve`).
+
+*(Homebrew Cask formula is ready in [`packaging/homebrew/Casks/hypura.rb`](packaging/homebrew/Casks/hypura.rb) — once published to your tap: `brew install --cask lschaffer/tap/hypura`.)*
+
+### Option 2: Build Native macOS Menu Bar App from Source
+Build and install the native macOS Menu Bar app (includes embedded binary, Dashboard `⌘D`, Settings `⌘,`, Live Log Window `⌘L`, and automatic `~/.local/bin/hypura` CLI symlink):
 
 ```sh
 git clone --recurse-submodules https://github.com/lschaffer/hypura.git
@@ -81,7 +98,7 @@ open /Applications/Hypura.app
 
 See **[docs/MACOS_APP_AND_CLI_GUIDE.md](docs/MACOS_APP_AND_CLI_GUIDE.md)** for Settings (`Cmd+,`), Log Window (`Cmd+L`), and Apple Notarization (`scripts/create_xcarchive.sh`).
 
-### Option 2: CLI Build from Source
+### Option 3: CLI Build from Source
 Requires Rust 1.75+ and CMake (for vendored `llama.cpp`).
 
 ```sh
@@ -142,6 +159,27 @@ Drop-in local backend for **Cline, Cursor, Continue.dev, Aider, OpenCode, OpenCl
 | `POST /api/chat` | Ollama | Chat completion (streaming NDJSON or single response) + tool calls |
 | `POST /api/pull` | Ollama | Download GGUF model with streaming NDJSON progress |
 | `DELETE /api/delete` | Ollama | Delete model files (multi-shard aware) & refresh registry |
+| `GET /api/hypura/status` | Hypura | Live telemetry: active model, GPU/RAM/NVMe split, `tok/s`, Disk KV stats & live `prefill_progress` |
+| `POST /api/hypura/unload` | Hypura | Immediately unload active model to reclaim Unified Memory |
+| `GET/POST/DELETE /api/hypura/profiles` | Hypura | Manage per-model overrides (`context_size`, `kv_quant`, `reasoning_effort`, `mmproj_path`) |
+
+### 3-Line Setup for Coding Agents & UIs
+
+Point any OpenAI-compatible coding agent to `http://127.0.0.1:6000/v1` (any API key string works, e.g. `hypura`):
+
+* **Cline / Roo Code**: API Provider → `OpenAI Compatible` · Base URL `http://127.0.0.1:6000/v1` · Model `qwen4-35b-a3b-q4_k_m` (or `Devstral-Small-2-24B-Instruct-2512-Q4_K_M`).
+* **Cursor**: Settings → Models → Override OpenAI Base URL → `http://127.0.0.1:6000/v1` · Add custom model name from `hypura list`.
+* **Continue.dev (`config.yaml`)**:
+  ```yaml
+  models:
+    - name: Hypura Qwen 4
+      provider: openai
+      apiBase: http://127.0.0.1:6000/v1
+      apiKey: hypura
+      model: qwen4-35b-a3b-q4_k_m
+  ```
+* **Open WebUI**: Connections → OpenAI API URL `http://host.docker.internal:6000/v1` (or Ollama URL `http://host.docker.internal:6000`).
+* **Coding Agent Skill**: See **[skills/hypura/SKILL.md](skills/hypura/SKILL.md)** for live SSE `hypura_status` / `reasoning_content` prefill progress integration, Disk KV prefix caching tips, and runtime tuning.
 
 ### Server CLI Options
 
