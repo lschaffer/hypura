@@ -9,7 +9,7 @@
 ```
 
 [![Latest Release](https://img.shields.io/github/v/release/lschaffer/hypura?style=for-the-badge&color=ec6607)](https://github.com/lschaffer/hypura/releases/latest)
-[![Platform](https://img.shields.io/badge/macOS-Apple%20Silicon%20(M1%E2%80%93M4)-black?style=for-the-badge&logo=apple)](https://github.com/lschaffer/hypura/releases/latest)
+[![Platform](https://img.shields.io/badge/macOS-Apple%20Silicon%20(M1%E2%80%93M6)-black?style=for-the-badge&logo=apple)](https://github.com/lschaffer/hypura/releases/latest)
 [![Notarized](https://img.shields.io/badge/Apple-Signed%20%26%20Notarized-2ea44f?style=for-the-badge)](https://github.com/lschaffer/hypura/releases/latest)
 [![API](https://img.shields.io/badge/API-OpenAI%20%2B%20Ollama-2563eb?style=for-the-badge)](#http-server-openai--ollama-compatible)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](LICENSE)
@@ -18,11 +18,11 @@
 >
 > **[⬇ Download Latest Notarized macOS Installer (`.dmg`)](https://github.com/lschaffer/hypura/releases/latest)**
 
-**Hypura** is a high-performance, storage-tier-aware LLM inference engine, CLI, and native macOS Menu Bar application for Apple Silicon (M1/M2/M3/M4).
+**Hypura** is a high-performance, storage-tier-aware LLM inference engine, CLI, and native macOS Menu Bar application for Apple Silicon (M1–M6).
 
 * **Models that fit in Unified Memory** run at maximum Metal GPU speed — boosted by **Lossless Prompt-Lookup N-gram Speculative Decoding** (up to **2×+ faster** on coding & tool-calling tasks with **0 MB extra VRAM**), fused quantized Flash Attention (`Q8_0`/`Q4_0`), `2048/1024` Metal prefill batches, persistent KV prefix reuse, and Apple Accelerate AMX BLAS.
 * **Models larger than Unified Memory** stream seamlessly across **GPU (Metal) $\to$ RAM $\to$ NVMe** without crashing macOS, using MoE expert-router interception, neuron caching (99.5% hit rate), and dense FFN pooling.
-* **Drop-in OpenAI (`/v1/*`) & Ollama (`/api/*`) compatibility** with native multi-turn tool calling for **Qwen 3/3.5/3.8, Gemma 4, Devstral / Mistral 3, GPT-OSS (Harmony), Granite 4, Nemotron, GLM-4, and Inkling 2**.
+* **Drop-in OpenAI (`/v1/*`) & Ollama (`/api/*`) compatibility** with native multi-turn tool calling for **Qwen 3/3.5/3.8/4, Gemma 4, Devstral / Mistral 3, GPT-OSS (Harmony), Granite 4, Nemotron, GLM-4, and Inkling 2**.
 
 ---
 

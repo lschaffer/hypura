@@ -1,6 +1,6 @@
 # Hypura (`CLAUDE.md`)
 
-Storage-tier-aware LLM inference engine, HTTP server (OpenAI + Ollama APIs), CLI, and native macOS Menu Bar app for Apple Silicon (`M1`/`M2`/`M3`/`M4`). Places tensors across **GPU (Metal) → RAM → NVMe** so models that fit in unified memory run at peak Metal speed while oversized models (e.g. `Qwen4-35B-A3B` 33.6 GiB on a 24 GB Mac) stream smoothly without OOM.
+Storage-tier-aware LLM inference engine, HTTP server (OpenAI + Ollama APIs), CLI, and native macOS Menu Bar app for Apple Silicon (`M1`–`M6`). Places tensors across **GPU (Metal) → RAM → NVMe** so models that fit in unified memory run at peak Metal speed while oversized models (e.g. `Qwen4-35B-A3B` 33.6 GiB on a 24 GB Mac) stream smoothly without OOM.
 
 > For using Hypura from a coding agent (API endpoints, SSE prefill progress, tool calling, profiles, tuning knobs), see **[skills/hypura/SKILL.md](skills/hypura/SKILL.md)**.
 
