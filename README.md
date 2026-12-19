@@ -21,6 +21,8 @@
 > [!NOTE]
 > **Transparency / Development Model:** The code in this fork is authored by AI coding agents (**Antigravity**), while architecture decisions, hardware benchmarking, real-world testing, code signing/notarization, and releases are **directed, verified, and maintained by a human**.
 
+![Hypura macOS Menu Bar & Live Dashboard running Qwen4-35B-A3B at 98K context on 24 GB Apple Silicon](docs/images/hypura-dashboard.jpg)
+
 **Hypura** is a high-performance, storage-tier-aware LLM inference engine, CLI, and native macOS Menu Bar application for Apple Silicon (M1–M6).
 
 * **Models that fit in Unified Memory** run at maximum Metal GPU speed — boosted by **Lossless Prompt-Lookup N-gram Speculative Decoding** (up to **2×+ faster** on coding & tool-calling tasks with **0 MB extra VRAM**), fused quantized Flash Attention (`Q8_0`/`Q4_0`), `2048/1024` Metal prefill batches, persistent KV prefix reuse, and Apple Accelerate AMX BLAS.
