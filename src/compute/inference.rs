@@ -1555,7 +1555,11 @@ pub fn generate_from_loaded(
     let mut decode_err: Option<anyhow::Error> = None;
 
     const MAX_NGRAM_DRAFT: usize = 5;
-    const MAX_HYBRID_SPEC_STATE_BYTES: usize = 256 * 1024 * 1024; // 256 MiB snapshot cap
+    // Hybrid state-snapshot rollback copies the full KV+recurrent state on every rejected
+    // draft; cap at 64 MiB and <=12K filled tokens so large 35K-98K agentic sessions stay
+    // at full ~10+ tok/s instead of spending >50% of decode time copying snapshots.
+    const MAX_HYBRID_SPEC_STATE_BYTES: usize = 64 * 1024 * 1024;
+    const MAX_HYBRID_SPEC_TOKENS: usize = 12288;
     let spec_allowed = std::env::var_os("HYPURA_DISABLE_SPECULATIVE").is_none();
     let can_in_place_trim = n_swa <= 0
         && loaded
@@ -1567,6 +1571,9 @@ pub fn generate_from_loaded(
             .cached_session
             .as_ref()
             .map_or(false, |s| {
+                if s.tokens.len() > MAX_HYBRID_SPEC_TOKENS {
+                    return false;
+                }
                 let sz = s.ctx.state_size();
                 sz > 0 && sz <= MAX_HYBRID_SPEC_STATE_BYTES
             });

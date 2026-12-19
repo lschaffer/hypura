@@ -6,8 +6,10 @@ All notable changes to the **Hypura** project are documented in this file.
 
 ## [0.3.3] - 2026-12-19
 
-### 🌐 Local LAN Binding Toggle in macOS Menu Bar Settings
+### 🌐 Local LAN Binding Toggle, High-Context Hybrid Speculative Fix & Clean Live Logs
 * **Allow LAN Access (`0.0.0.0`) Setting** (`mac-app/HypuraMenuApp.swift`): Added an **"Allow LAN access (bind 0.0.0.0 instead of 127.0.0.1)"** checkbox in **Hypura Settings (`⌘,`)** so `Hypura.app` passes `--host 0.0.0.0` (or `127.0.0.1` when disabled) to `hypura-bin serve` and displays the active bind address (`0.0.0.0:<port>` / `127.0.0.1:<port>`) in the menu bar and Settings status header.
+* **High-Context Hybrid Speculative Guard** (`src/compute/inference.rs`): Lowered `MAX_HYBRID_SPEC_STATE_BYTES` from `256 MiB` → `64 MiB` and added a `<= 12,288`-token threshold for hybrid snapshot rollback so long 35K–98K Qwen 4 sessions avoid copying ~200 MB of KV+recurrent state on rejected drafts (restoring full `~9–12+ tok/s` generation speed and removing `state_write_data` log spam).
+* **Clean Live Activity Log Window** (`mac-app/HypuraMenuApp.swift`): Strips ANSI escape sequences before rendering `/tmp/hypura.log` in the Log Window (`⌘L`) and passes `NO_COLOR=1` to `hypura-bin`.
 
 ---
 

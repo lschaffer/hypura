@@ -267,6 +267,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         task.arguments = args
         var env = ProcessInfo.processInfo.environment
         env["HYPURA_STREAM_PREFILL_REASONING"] = streamPrefillReasoning ? "1" : "0"
+        env["NO_COLOR"] = "1"
         task.environment = env
 
         let logPath = "/tmp/hypura.log"
@@ -735,6 +736,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    func stripAnsiCodes(_ input: String) -> String {
+        return input.replacingOccurrences(
+            of: "\u{001B}\\[[0-9;]*[A-Za-z]",
+            with: "",
+            options: .regularExpression
+        )
+    }
+
     func refreshLogsFromDisk(initial: Bool = false) {
         let path = "/tmp/hypura.log"
         let fm = FileManager.default
@@ -754,8 +763,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 let data = handle.readDataToEndOfFile()
                 handle.closeFile()
-                if let str = String(data: data, encoding: .utf8) {
-                    logTextView?.string = str
+                if let rawStr = String(data: data, encoding: .utf8) {
+                    logTextView?.string = stripAnsiCodes(rawStr)
                     if autoScrollCheckbox?.state == .on {
                         logTextView?.scrollToEndOfDocument(nil)
                     }
@@ -771,10 +780,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 let data = handle.readDataToEndOfFile()
                 handle.closeFile()
                 lastLogOffset = size
-                if let str = String(data: data, encoding: .utf8), !str.isEmpty {
+                if let rawStr = String(data: data, encoding: .utf8), !rawStr.isEmpty {
+                    let cleanStr = stripAnsiCodes(rawStr)
                     if let storage = logTextView?.textStorage {
                         let attrStr = NSAttributedString(
-                            string: str,
+                            string: cleanStr,
                             attributes: [
                                 .foregroundColor: NSColor(calibratedRed: 0.88, green: 0.92, blue: 0.88, alpha: 1.0),
                                 .font: NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
