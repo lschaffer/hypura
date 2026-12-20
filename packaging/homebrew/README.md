@@ -3,6 +3,8 @@
 To let any macOS Apple Silicon user install Hypura in one command:
 
 ```sh
+brew tap lschaffer/tap
+brew trust lschaffer/tap
 brew install --cask lschaffer/tap/hypura
 ```
 
@@ -15,13 +17,15 @@ brew install --cask lschaffer/tap/hypura
    cp packaging/homebrew/Casks/hypura.rb homebrew-tap/Casks/hypura.rb
    cd homebrew-tap
    git add Casks/hypura.rb
-   git commit -m "feat: add hypura v0.3.2 cask"
+   git commit -m "feat: add hypura cask"
    git push origin main
    ```
-3. Verify locally:
+3. Verify locally (using native Apple Silicon `/opt/homebrew/bin/brew`):
    ```sh
    brew tap lschaffer/tap
-   brew install --cask hypura
+   brew trust lschaffer/tap
+   brew info --cask lschaffer/tap/hypura
+   brew install --cask lschaffer/tap/hypura
    ```
 
 ## Updating for Future Releases

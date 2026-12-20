@@ -86,7 +86,12 @@ See **[docs/REAL_WORLD_TESTS.md](docs/REAL_WORLD_TESTS.md)** for detailed evalua
 2. Drag **Hypura** into `/Applications` and launch it — the `⚡` icon appears in your Menu Bar.
 3. Click **Install CLI** in the menu bar to link `~/.local/bin/hypura` for terminal use (`hypura list`, `hypura pull`, `hypura serve`).
 
-*(Homebrew Cask formula is ready in [`packaging/homebrew/Casks/hypura.rb`](packaging/homebrew/Casks/hypura.rb) — once published to your tap: `brew install --cask lschaffer/tap/hypura`.)*
+**Or install via Homebrew (Apple Silicon):**
+```sh
+brew tap lschaffer/tap
+brew trust lschaffer/tap
+brew install --cask lschaffer/tap/hypura
+```
 
 ### Option 2: Build Native macOS Menu Bar App from Source
 Build and install the native macOS Menu Bar app (includes embedded binary, Dashboard `⌘D`, Settings `⌘,`, Live Log Window `⌘L`, and automatic `~/.local/bin/hypura` CLI symlink):

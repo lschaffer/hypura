@@ -7,7 +7,7 @@ cask "hypura" do
   desc "Storage-tier-aware local LLM inference engine & menu bar app for Apple Silicon"
   homepage "https://github.com/lschaffer/hypura"
 
-  depends_on macos: ">= :ventura"
+  depends_on macos: :ventura
   depends_on arch: :arm64
 
   app "Hypura.app"
