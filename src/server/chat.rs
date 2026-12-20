@@ -2095,7 +2095,9 @@ pub fn parse_tool_calls(raw_output: &str) -> (String, Option<Vec<ToolCall>>) {
     ];
 
     for (start_tag, end_tag) in json_markers {
-        while let Some(start_idx) = cleaned_text.find(start_tag) {
+        let mut search_from = 0;
+        while let Some(rel_idx) = cleaned_text[search_from..].find(start_tag) {
+            let start_idx = search_from + rel_idx;
             let after_start = &cleaned_text[start_idx + start_tag.len()..];
             let found_end = after_start.find(end_tag).map(|idx| (idx, end_tag.len())).or_else(|| {
                 if start_tag == "<tool_call>" {
@@ -2133,6 +2135,7 @@ pub fn parse_tool_calls(raw_output: &str) -> (String, Option<Vec<ToolCall>>) {
                     raw_inner
                 };
 
+                let prev_count = tool_calls.len();
                 if let Some(tc) = parse_json_tool_call(inner_clean) {
                     tool_calls.push(tc);
                 } else if let Ok(val) = serde_json::from_str::<serde_json::Value>(inner_clean) {
@@ -2145,7 +2148,14 @@ pub fn parse_tool_calls(raw_output: &str) -> (String, Option<Vec<ToolCall>>) {
                     }
                 }
                 let full_end_idx = start_idx + start_tag.len() + end_idx + matched_end_len;
-                cleaned_text.replace_range(start_idx..full_end_idx, "");
+                if tool_calls.len() > prev_count {
+                    cleaned_text.replace_range(start_idx..full_end_idx, "");
+                    search_from = start_idx;
+                } else {
+                    // Do not silently erase unparseable tool_call blocks (e.g. malformed JSON missing "name");
+                    // preserving them avoids returning an empty response when no valid tool call was extracted.
+                    search_from = full_end_idx.max(start_idx + start_tag.len());
+                }
             } else {
                 break;
             }
@@ -2157,7 +2167,9 @@ pub fn parse_tool_calls(raw_output: &str) -> (String, Option<Vec<ToolCall>>) {
     //    - `[TOOL_CALLS] {"name": ..., "arguments": ...}`
     //    - `[TOOL_CALLS]func_name[ARGS]{"k": "v"}` (Ministral 3 / Devstral)
     //    - `[TOOL_CALLS]func_name[CALL_ID]abc123456[ARGS]{"k": "v"}` (Mistral Small 3.2 24B/26B)
-    while let Some(tc_idx) = cleaned_text.find("[TOOL_CALLS]") {
+    let mut tc_search_from = 0;
+    while let Some(rel_idx) = cleaned_text[tc_search_from..].find("[TOOL_CALLS]") {
+        let tc_idx = tc_search_from + rel_idx;
         let after_tc = &cleaned_text[tc_idx + "[TOOL_CALLS]".len()..];
         let trimmed_after = after_tc.trim_start();
         let leading_ws = after_tc.len() - trimmed_after.len();
@@ -2165,6 +2177,7 @@ pub fn parse_tool_calls(raw_output: &str) -> (String, Option<Vec<ToolCall>>) {
         if trimmed_after.starts_with('[') && !trimmed_after.starts_with("[ARGS]") && !trimmed_after.starts_with("[CALL_ID]") {
             if let Some(bracket_len) = find_matching_bracket(trimmed_after) {
                 let candidate = &trimmed_after[..bracket_len];
+                let prev_count = tool_calls.len();
                 if let Ok(val) = serde_json::from_str::<serde_json::Value>(candidate) {
                     if let Some(arr) = val.as_array() {
                         for item in arr {
@@ -2175,17 +2188,28 @@ pub fn parse_tool_calls(raw_output: &str) -> (String, Option<Vec<ToolCall>>) {
                     }
                 }
                 let full_end = tc_idx + "[TOOL_CALLS]".len() + leading_ws + bracket_len;
-                cleaned_text.replace_range(tc_idx..full_end, "");
+                if tool_calls.len() > prev_count {
+                    cleaned_text.replace_range(tc_idx..full_end, "");
+                    tc_search_from = tc_idx;
+                } else {
+                    tc_search_from = full_end;
+                }
                 continue;
             }
         } else if trimmed_after.starts_with('{') {
             if let Some(brace_len) = find_matching_brace(trimmed_after) {
                 let candidate = &trimmed_after[..brace_len];
+                let prev_count = tool_calls.len();
                 if let Some(tc) = parse_json_tool_call(candidate) {
                     tool_calls.push(tc);
                 }
                 let full_end = tc_idx + "[TOOL_CALLS]".len() + leading_ws + brace_len;
-                cleaned_text.replace_range(tc_idx..full_end, "");
+                if tool_calls.len() > prev_count {
+                    cleaned_text.replace_range(tc_idx..full_end, "");
+                    tc_search_from = tc_idx;
+                } else {
+                    tc_search_from = full_end;
+                }
                 continue;
             }
         } else if let Some(args_rel) = trimmed_after.find("[ARGS]") {
@@ -3280,5 +3304,36 @@ mod tests {
         );
         assert!(prompt.contains("Reasoning effort is set to off."));
         assert!(prompt.ends_with("<|im_start|>assistant\n<think>\n\n</think>\n\n"));
+    }
+
+    #[test]
+    fn test_unparseable_tool_call_block_is_preserved() {
+        // Malformed JSON missing "name" inside <tool_call> (after a stripped thought channel)
+        // must NOT be silently erased into an empty response.
+        let malformed = "<|channel>thought\nI should call the API.<channel|><tool_call>\n{\"detail\":1,\"filter\":\"online\"}\n</tool_call>";
+        let (text, calls) = parse_tool_calls(malformed);
+        assert!(calls.is_none());
+        assert!(
+            text.contains("\"filter\":\"online\""),
+            "expected malformed tool_call payload to be preserved, got: {:?}",
+            text
+        );
+
+        // Valid <tool_call> is still extracted and stripped cleanly.
+        let valid = "<|channel>thought\nChecking devices.<channel|><tool_call>\n{\"name\":\"get_devices\",\"arguments\":{\"filter\":\"online\"}}\n</tool_call>";
+        let (text, calls) = parse_tool_calls(valid);
+        assert!(text.is_empty(), "expected stripped text, got: {:?}", text);
+        let calls = calls.expect("expected valid tool call");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].function.name, "get_devices");
+        assert_eq!(calls[0].function.arguments["filter"], "online");
+
+        // Mixed malformed + valid blocks: valid call extracted, malformed preserved without looping.
+        let mixed = "<tool_call>{\"detail\":1}</tool_call>\n<tool_call>{\"name\":\"ping\",\"arguments\":{}}</tool_call>";
+        let (text, calls) = parse_tool_calls(mixed);
+        let calls = calls.expect("expected 1 valid tool call");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].function.name, "ping");
+        assert!(text.contains("{\"detail\":1}"));
     }
 }

@@ -4,6 +4,16 @@ All notable changes to the **Hypura** project are documented in this file.
 
 ---
 
+## [0.3.4] - 2026-12-20
+
+### ⚡ 11.8× Faster Gemma 4 Long-Context Prefill (`swa_full=false`), `llama.cpp` Upgrade, Keep-on-Top UI & Tool-Call Parser Guard
+* **Compact Sliding-Window Attention KV Cache (`params.swa_full = false`)** (`src/compute/ffi.rs`): Switched SWA context allocation from full-context to compact sliding-window buffers by default (override via `HYPURA_SWA_FULL=1`). On **`gemma4-text:26b-a4b-it-qat`** at 48K context, this shrinks the SWA KV cache from **`5,100 MiB` → `212.5 MiB`** (**~4.9 GB Metal VRAM freed**), speeding up a 36,760-token 22-tool cold prefill **11.8×** (`288.4s` → `24.4s` at 14.3K; full 36.7K prefill in `97.5s` / `377 tok/s`, peak `1,405 tok/s`, cached follow-up turns in `0.33s` at **`38.3 tok/s`** decode).
+* **Upgraded Vendored `llama.cpp` (`80d05b1e6`)** (`vendor/llama.cpp`): Pulled upstream Metal BF16 operator support, Metal tiled transposed copy, Metal `TQ1_0` ternary matmul, `mtmd` direct batch embedding transfer, and KV-cache flash-attention fallback fixes.
+* **"Keep on Top" Floating Windows** (`mac-app/HypuraMenuApp.swift`): Added a synced **"Keep on Top"** checkbox (`window.level = .floating`, `hidesOnDeactivate = false`, persisted in `UserDefaults`) to both **Dashboard (`⌘D`)** and **Live Activity Log (`⌘L`)** windows so they stay visible while working in other apps.
+* **Malformed Tool-Call Preservation** (`src/server/chat.rs`): Guarded JSON `<tool_call>` and `[TOOL_CALLS]` extraction so unparseable blocks (e.g., JSON arguments missing `"name"`) are preserved instead of silently stripped into an empty assistant reply.
+
+---
+
 ## [0.3.3] - 2026-12-19
 
 ### 🌐 Local LAN Binding Toggle, High-Context Hybrid Speculative Fix & Clean Live Logs
