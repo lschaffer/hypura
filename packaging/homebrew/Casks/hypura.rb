@@ -1,6 +1,6 @@
 cask "hypura" do
-  version "0.3.5"
-  sha256 "5428c5ead7432352cf48d1d0b1ad06c2b687e457e42503f2310dc2caccb36d47"
+  version "0.3.6"
+  sha256 "5dbc35682c66605049480bff3490bf74651ccc7d6ee475eebf153e438266c81d"
 
   url "https://github.com/lschaffer/hypura/releases/download/v#{version}/Hypura-v#{version}-macOS-arm64.dmg"
   name "Hypura"
