@@ -23,6 +23,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     let keyContext = "hypura_context"
     let keyIdleTimeout = "hypura_idle_timeout"
     let keyKvQuant = "hypura_kv_quant"
+    let keyPrefillUbatch = "hypura_prefill_ubatch"
     let keyStreamPrefillReasoning = "hypura_stream_prefill_reasoning"
     let keyAllowLan = "hypura_allow_lan"
     let keyKeepOnTop = "hypura_keep_on_top"
@@ -116,6 +117,23 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    static let prefillUbatchOptions: [(label: String, value: Int)] = [
+        ("Auto (1024 Hybrid / 2048 GPU)", 0),
+        ("512 (Low Memory)", 512),
+        ("1024 (Balanced)", 1024),
+        ("2048 (Fast NVMe, +1 GB RAM)", 2048),
+        ("4096 (32 GB+ Macs Only)", 4096),
+    ]
+
+    var prefillUbatch: Int {
+        get {
+            return UserDefaults.standard.integer(forKey: keyPrefillUbatch)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: keyPrefillUbatch)
+        }
+    }
+
     var streamPrefillReasoning: Bool {
         get {
             if UserDefaults.standard.object(forKey: keyStreamPrefillReasoning) == nil {
@@ -156,6 +174,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var contextPopup: NSPopUpButton?
     var idleTimeoutField: NSTextField?
     var kvQuantPopup: NSPopUpButton?
+    var prefillUbatchPopup: NSPopUpButton?
     var prefillReasoningCheckbox: NSButton?
     var allowLanCheckbox: NSButton?
     var statusLabel: NSTextField?
@@ -279,6 +298,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         task.arguments = args
         var env = ProcessInfo.processInfo.environment
         env["HYPURA_STREAM_PREFILL_REASONING"] = streamPrefillReasoning ? "1" : "0"
+        if prefillUbatch > 0 {
+            env["HYPURA_PREFILL_UBATCH"] = "\(prefillUbatch)"
+        } else {
+            env.removeValue(forKey: "HYPURA_PREFILL_UBATCH")
+        }
         env["NO_COLOR"] = "1"
         task.environment = env
 
@@ -436,6 +460,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             modelsDirField?.stringValue = modelsDir
             portField?.stringValue = "\(port)"
             idleTimeoutField?.stringValue = "\(idleTimeout)"
+            if let idx = Self.prefillUbatchOptions.firstIndex(where: { $0.value == prefillUbatch }) {
+                prefillUbatchPopup?.selectItem(at: idx)
+            } else {
+                prefillUbatchPopup?.selectItem(at: 0)
+            }
             prefillReasoningCheckbox?.state = streamPrefillReasoning ? .on : .off
             allowLanCheckbox?.state = allowLan ? .on : .off
             updateStatusUI()
@@ -445,7 +474,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 490, height: 386),
+            contentRect: NSRect(x: 0, y: 0, width: 490, height: 426),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -454,62 +483,62 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         window.center()
         window.isReleasedWhenClosed = false
 
-        let contentView = NSView(frame: NSRect(x: 0, y: 0, width: 490, height: 386))
+        let contentView = NSView(frame: NSRect(x: 0, y: 0, width: 490, height: 426))
 
         // 1. Status label
         let isRunning = process?.isRunning ?? false
         let status = NSTextField(labelWithString: isRunning ? "🟢 Running on \(bindHost):\(port)" : "🔴 Server Stopped")
-        status.frame = NSRect(x: 20, y: 341, width: 290, height: 24)
+        status.frame = NSRect(x: 20, y: 381, width: 290, height: 24)
         status.font = NSFont.boldSystemFont(ofSize: 14)
         contentView.addSubview(status)
         self.statusLabel = status
 
         // Toggle Server Button
         let toggleBtn = NSButton(title: isRunning ? "Stop Server" : "Start Server", target: self, action: #selector(toggleServerAction))
-        toggleBtn.frame = NSRect(x: 330, y: 338, width: 140, height: 28)
+        toggleBtn.frame = NSRect(x: 330, y: 378, width: 140, height: 28)
         toggleBtn.bezelStyle = .rounded
         contentView.addSubview(toggleBtn)
         self.toggleServerButton = toggleBtn
 
         // Separator
-        let sep = NSBox(frame: NSRect(x: 20, y: 326, width: 450, height: 1))
+        let sep = NSBox(frame: NSRect(x: 20, y: 366, width: 450, height: 1))
         sep.boxType = .separator
         contentView.addSubview(sep)
 
         // 2. Models Folder
         let modelsLabel = NSTextField(labelWithString: "Models Directory:")
-        modelsLabel.frame = NSRect(x: 20, y: 291, width: 140, height: 20)
+        modelsLabel.frame = NSRect(x: 20, y: 331, width: 140, height: 20)
         modelsLabel.alignment = .right
         contentView.addSubview(modelsLabel)
 
-        let modelsField = NSTextField(frame: NSRect(x: 170, y: 289, width: 210, height: 24))
+        let modelsField = NSTextField(frame: NSRect(x: 170, y: 329, width: 210, height: 24))
         modelsField.stringValue = modelsDir
         contentView.addSubview(modelsField)
         self.modelsDirField = modelsField
 
         let browseBtn = NSButton(title: "Browse...", target: self, action: #selector(browseFolderAction))
-        browseBtn.frame = NSRect(x: 385, y: 287, width: 85, height: 28)
+        browseBtn.frame = NSRect(x: 385, y: 327, width: 85, height: 28)
         browseBtn.bezelStyle = .rounded
         contentView.addSubview(browseBtn)
 
         // 3. Port
         let portLabel = NSTextField(labelWithString: "Server Port:")
-        portLabel.frame = NSRect(x: 20, y: 251, width: 140, height: 20)
+        portLabel.frame = NSRect(x: 20, y: 291, width: 140, height: 20)
         portLabel.alignment = .right
         contentView.addSubview(portLabel)
 
-        let pField = NSTextField(frame: NSRect(x: 170, y: 249, width: 100, height: 24))
+        let pField = NSTextField(frame: NSRect(x: 170, y: 289, width: 100, height: 24))
         pField.stringValue = "\(port)"
         contentView.addSubview(pField)
         self.portField = pField
 
         // 4. Context Size
         let ctxLabel = NSTextField(labelWithString: "Context Size:")
-        ctxLabel.frame = NSRect(x: 20, y: 211, width: 140, height: 20)
+        ctxLabel.frame = NSRect(x: 20, y: 251, width: 140, height: 20)
         ctxLabel.alignment = .right
         contentView.addSubview(ctxLabel)
 
-        let ctxPopup = NSPopUpButton(frame: NSRect(x: 170, y: 209, width: 200, height: 26), pullsDown: false)
+        let ctxPopup = NSPopUpButton(frame: NSRect(x: 170, y: 249, width: 200, height: 26), pullsDown: false)
         ctxPopup.addItems(withTitles: Self.contextSizeOptions.map { $0.label })
         if let idx = Self.contextSizeOptions.firstIndex(where: { $0.value == defaultContext }) {
             ctxPopup.selectItem(at: idx)
@@ -521,22 +550,22 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         // 5. Idle Timeout
         let timeoutLabel = NSTextField(labelWithString: "Idle Timeout (sec):")
-        timeoutLabel.frame = NSRect(x: 20, y: 171, width: 140, height: 20)
+        timeoutLabel.frame = NSRect(x: 20, y: 211, width: 140, height: 20)
         timeoutLabel.alignment = .right
         contentView.addSubview(timeoutLabel)
 
-        let tField = NSTextField(frame: NSRect(x: 170, y: 169, width: 100, height: 24))
+        let tField = NSTextField(frame: NSRect(x: 170, y: 209, width: 100, height: 24))
         tField.stringValue = "\(idleTimeout)"
         contentView.addSubview(tField)
         self.idleTimeoutField = tField
 
         // 6. KV Quantization
         let kvLabel = NSTextField(labelWithString: "KV Cache Quant:")
-        kvLabel.frame = NSRect(x: 20, y: 131, width: 140, height: 20)
+        kvLabel.frame = NSRect(x: 20, y: 171, width: 140, height: 20)
         kvLabel.alignment = .right
         contentView.addSubview(kvLabel)
 
-        let kvPopup = NSPopUpButton(frame: NSRect(x: 170, y: 129, width: 220, height: 26), pullsDown: false)
+        let kvPopup = NSPopUpButton(frame: NSRect(x: 170, y: 169, width: 220, height: 26), pullsDown: false)
         kvPopup.addItems(withTitles: ["q8_0 (Recommended)", "q4_0 (Low Memory)", "f16 (Full Precision)"])
         switch kvQuant {
         case "q4_0": kvPopup.selectItem(at: 1)
@@ -545,6 +574,22 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
         contentView.addSubview(kvPopup)
         self.kvQuantPopup = kvPopup
+
+        // 7. Prefill Batch (ubatch)
+        let ubatchLabel = NSTextField(labelWithString: "Prefill Batch:")
+        ubatchLabel.frame = NSRect(x: 20, y: 131, width: 140, height: 20)
+        ubatchLabel.alignment = .right
+        contentView.addSubview(ubatchLabel)
+
+        let ubatchPopup = NSPopUpButton(frame: NSRect(x: 170, y: 129, width: 280, height: 26), pullsDown: false)
+        ubatchPopup.addItems(withTitles: Self.prefillUbatchOptions.map { $0.label })
+        if let idx = Self.prefillUbatchOptions.firstIndex(where: { $0.value == prefillUbatch }) {
+            ubatchPopup.selectItem(at: idx)
+        } else {
+            ubatchPopup.selectItem(at: 0)
+        }
+        contentView.addSubview(ubatchPopup)
+        self.prefillUbatchPopup = ubatchPopup
 
         // 7. Allow LAN access checkbox
         let lanCb = NSButton(checkboxWithTitle: "Allow LAN access (bind 0.0.0.0 instead of 127.0.0.1)", target: nil, action: nil)
@@ -621,6 +666,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             case 2: self.kvQuant = "f16"
             default: self.kvQuant = "q8_0"
             }
+        }
+        if let ubatchIdx = prefillUbatchPopup?.indexOfSelectedItem,
+           ubatchIdx >= 0 && ubatchIdx < Self.prefillUbatchOptions.count {
+            self.prefillUbatch = Self.prefillUbatchOptions[ubatchIdx].value
         }
         if let cb = prefillReasoningCheckbox {
             self.streamPrefillReasoning = (cb.state == .on)
