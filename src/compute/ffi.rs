@@ -4,6 +4,19 @@ use std::ptr;
 
 use serde::{Deserialize, Serialize};
 
+fn default_dry_multiplier() -> f32 {
+    0.5
+}
+fn default_dry_base() -> f32 {
+    1.25
+}
+fn default_dry_allowed_length() -> i32 {
+    12
+}
+fn default_dry_penalty_last_n() -> i32 {
+    256
+}
+
 /// Sampling parameters for token generation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SamplingParams {
@@ -13,6 +26,18 @@ pub struct SamplingParams {
     pub min_p: f32,
     pub repeat_penalty: f32,
     pub repeat_last_n: i32,
+    /// DRY (Don't Repeat Yourself) n-gram repetition penalty multiplier (`0.0` = disabled).
+    #[serde(default = "default_dry_multiplier")]
+    pub dry_multiplier: f32,
+    /// DRY exponential base (`>= 1.0`, default `1.25` for a gentle ramp).
+    #[serde(default = "default_dry_base")]
+    pub dry_base: f32,
+    /// DRY allowed matching token length before penalties apply (default `12` to preserve code/JSON/arrays).
+    #[serde(default = "default_dry_allowed_length")]
+    pub dry_allowed_length: i32,
+    /// DRY history window in tokens (`0` = disabled, default `256`).
+    #[serde(default = "default_dry_penalty_last_n")]
+    pub dry_penalty_last_n: i32,
     pub seed: u32,
     pub max_tokens: u32,
     #[serde(default)]
@@ -28,6 +53,10 @@ impl Default for SamplingParams {
             min_p: 0.05,
             repeat_penalty: 1.1,
             repeat_last_n: 64,
+            dry_multiplier: default_dry_multiplier(),
+            dry_base: default_dry_base(),
+            dry_allowed_length: default_dry_allowed_length(),
+            dry_penalty_last_n: default_dry_penalty_last_n(),
             seed: 42,
             max_tokens: 512,
             stop_sequences: Vec::new(),
@@ -165,6 +194,11 @@ impl LlamaModel {
         } else {
             None
         }
+    }
+
+    /// Raw vocab pointer for samplers that inspect vocabulary tokens (e.g. DRY).
+    pub(crate) fn vocab_ptr(&self) -> *const hypura_sys::llama_vocab {
+        self.vocab
     }
 
     /// Check if a token signals end of generation.
@@ -734,10 +768,25 @@ pub struct LlamaSampler {
 }
 
 impl LlamaSampler {
-    /// Build a sampler chain from parameters.
+    /// Build a sampler chain from parameters (without vocab-aware DRY sampling).
     pub fn new(params: &SamplingParams) -> Self {
+        Self::build(params, None)
+    }
+
+    /// Build a sampler chain from parameters, enabling vocab-aware DRY n-gram
+    /// repetition penalties when `dry_multiplier > 0.0` (overridable via `HYPURA_DRY_MULTIPLIER`).
+    pub fn new_with_model(params: &SamplingParams, model: &LlamaModel) -> Self {
+        Self::build(params, Some(model.vocab_ptr()))
+    }
+
+    fn build(params: &SamplingParams, vocab: Option<*const hypura_sys::llama_vocab>) -> Self {
         let chain_params = hypura_sys::llama_sampler_chain_params { no_perf: false };
         let ptr = unsafe { hypura_sys::llama_sampler_chain_init(chain_params) };
+
+        let effective_dry_multiplier = std::env::var("HYPURA_DRY_MULTIPLIER")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .unwrap_or(params.dry_multiplier);
 
         unsafe {
             if params.repeat_penalty > 1.0 {
@@ -751,6 +800,32 @@ impl LlamaSampler {
                         0.0,
                     ),
                 );
+            }
+            if let Some(vocab_ptr) = vocab {
+                if !vocab_ptr.is_null()
+                    && effective_dry_multiplier > 0.0
+                    && params.dry_base >= 1.0
+                    && params.dry_penalty_last_n > 0
+                {
+                    let mut breakers = [
+                        c"\n".as_ptr(),
+                        c":".as_ptr(),
+                        c"\"".as_ptr(),
+                        c"*".as_ptr(),
+                    ];
+                    hypura_sys::llama_sampler_chain_add(
+                        ptr,
+                        hypura_sys::llama_sampler_init_dry(
+                            vocab_ptr,
+                            effective_dry_multiplier,
+                            params.dry_base,
+                            params.dry_allowed_length,
+                            params.dry_penalty_last_n,
+                            breakers.as_mut_ptr(),
+                            breakers.len(),
+                        ),
+                    );
+                }
             }
             hypura_sys::llama_sampler_chain_add(ptr, hypura_sys::llama_sampler_init_top_k(params.top_k));
             hypura_sys::llama_sampler_chain_add(

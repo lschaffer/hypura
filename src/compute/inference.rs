@@ -765,6 +765,45 @@ fn post_thought_slice(mut text: &str) -> Option<&str> {
 }
 
 /// Check if generation should terminate early due to stop tokens, turn boundaries, or tool call completion.
+/// Read the degenerate repetition-loop detection window from `HYPURA_LOOP_DETECT_TOKENS`
+/// (default `256` tokens; set `0` to disable).
+fn loop_detect_window() -> usize {
+    std::env::var("HYPURA_LOOP_DETECT_TOKENS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(256)
+}
+
+/// Detect degenerate periodic repetition loops in generated token IDs
+/// (e.g. `0.0, 0.0, 0.0, ...` or repeating JSON/prose blocks that otherwise stall until `max_tokens`).
+///
+/// Triggers only when the trailing `window` tokens consist of an exact repeating cycle of
+/// period `1..=64` (and at least 4 consecutive full cycles across `window`), so legitimate
+/// short runs like a 24–48 hour dry weather array (`<= 192` tokens) are never false-positived.
+pub fn detect_degenerate_repetition_loop(tokens: &[i32], window: usize) -> Option<usize> {
+    if window < 64 || tokens.len() <= window {
+        return None;
+    }
+    let n = tokens.len();
+    let max_period = (window / 4).min(64);
+    for period in 1..=max_period {
+        if n < window + period {
+            continue;
+        }
+        let mut matches = true;
+        for i in 0..window {
+            if tokens[n - 1 - i] != tokens[n - 1 - i - period] {
+                matches = false;
+                break;
+            }
+        }
+        if matches {
+            return Some(period);
+        }
+    }
+    None
+}
+
 pub fn should_stop_early(generated_text: &str, custom_stops: &[String]) -> bool {
     // 1. User/client-specified stop sequences
     for stop in custom_stops {
@@ -1050,7 +1089,7 @@ pub fn generate_from_loaded(
         });
     }
 
-    let mut sampler = LlamaSampler::new(sampling);
+    let mut sampler = LlamaSampler::new_with_model(sampling, &loaded.model);
 
     // Prefetch NVMe layers before prompt eval
     if let Some(ref state) = loaded.prefetch_state {
@@ -1585,6 +1624,8 @@ pub fn generate_from_loaded(
         let session = loaded.cached_session.as_mut().unwrap();
         let max_tokens = sampling.max_tokens;
         let stop_seqs = &sampling.stop_sequences;
+        let loop_window = loop_detect_window();
+        let mut generated_token_ids: Vec<i32> = Vec::with_capacity(256);
 
         let mut emit_and_check_stop = |token_id: i32, n_gen: &mut u32| -> bool {
             let is_eog = loaded.model.is_eog(token_id);
@@ -1592,6 +1633,7 @@ pub fn generate_from_loaded(
             let piece = loaded.model.token_to_piece(token_id);
 
             *n_gen += 1;
+            generated_token_ids.push(token_id);
             generated_text.push_str(&piece);
 
             let elapsed = gen_start.elapsed().as_secs_f64();
@@ -1659,6 +1701,18 @@ pub fn generate_from_loaded(
 
             if should_stop_early(&generated_text, stop_seqs) {
                 return true;
+            }
+
+            if loop_window > 0 && (*n_gen % 16 == 0) {
+                if let Some(period) = detect_degenerate_repetition_loop(&generated_token_ids, loop_window) {
+                    tracing::warn!(
+                        "Detected degenerate repetition loop (period={} tokens over {} trailing tokens) at token #{}; stopping generation early",
+                        period,
+                        loop_window,
+                        *n_gen
+                    );
+                    return true;
+                }
             }
 
             *n_gen >= max_tokens
@@ -2158,7 +2212,7 @@ pub fn generate_blocking(
 
     let model = LlamaModel::load(model_path, n_gpu_layers, true)?;
     let mut ctx = LlamaContext::new(&model, config.n_ctx, config.n_batch, config.n_threads)?;
-    let mut sampler = LlamaSampler::new(&config.sampling);
+    let mut sampler = LlamaSampler::new_with_model(&config.sampling, &model);
 
     // Tokenize prompt
     let tokens = model.tokenize(prompt, true, true);
@@ -2181,6 +2235,8 @@ pub fn generate_blocking(
         String::new()
     };
     let mut n_generated: u32 = 0;
+    let loop_window = loop_detect_window();
+    let mut generated_token_ids: Vec<i32> = Vec::with_capacity(256);
     let gen_start = Instant::now();
 
     for _ in 0..config.sampling.max_tokens {
@@ -2190,6 +2246,7 @@ pub fn generate_blocking(
         let piece = model.token_to_piece(token_id);
 
         n_generated += 1;
+        generated_token_ids.push(token_id);
         generated_text.push_str(&piece);
 
         let elapsed = gen_start.elapsed().as_secs_f64();
@@ -2233,6 +2290,18 @@ pub fn generate_blocking(
 
         if should_stop_early(&generated_text, &config.sampling.stop_sequences) {
             break;
+        }
+
+        if loop_window > 0 && (n_generated % 16 == 0) {
+            if let Some(period) = detect_degenerate_repetition_loop(&generated_token_ids, loop_window) {
+                tracing::warn!(
+                    "Detected degenerate repetition loop (period={} tokens over {} trailing tokens) at token #{}; stopping generation early",
+                    period,
+                    loop_window,
+                    n_generated
+                );
+                break;
+            }
         }
 
         ctx.decode(&[token_id])?;
@@ -2577,7 +2646,7 @@ pub fn generate_with_nvme_scheduling(
         kv_quant,
     )?;
 
-    let mut sampler = LlamaSampler::new(&config.sampling);
+    let mut sampler = LlamaSampler::new_with_model(&config.sampling, &model);
 
     // KV cache manager for windowed compaction (Phase 3b)
     let mut kv_manager = if plan.kv_cache_plan.warm_window_tokens > 0 {
@@ -2706,6 +2775,8 @@ pub fn generate_with_nvme_scheduling(
     // Generation loop with active prefetch/release
     let mut generated_text = String::new();
     let mut n_generated: u32 = 0;
+    let loop_window = loop_detect_window();
+    let mut generated_token_ids: Vec<i32> = Vec::with_capacity(256);
     let gen_start = Instant::now();
 
     for _ in 0..config.sampling.max_tokens {
@@ -2715,6 +2786,7 @@ pub fn generate_with_nvme_scheduling(
         let piece = model.token_to_piece(token_id);
 
         n_generated += 1;
+        generated_token_ids.push(token_id);
         generated_text.push_str(&piece);
 
         let elapsed = gen_start.elapsed().as_secs_f64();
@@ -2759,6 +2831,18 @@ pub fn generate_with_nvme_scheduling(
 
         if should_stop_early(&generated_text, &config.sampling.stop_sequences) {
             break;
+        }
+
+        if loop_window > 0 && (n_generated % 16 == 0) {
+            if let Some(period) = detect_degenerate_repetition_loop(&generated_token_ids, loop_window) {
+                tracing::warn!(
+                    "Detected degenerate repetition loop (period={} tokens over {} trailing tokens) at token #{}; stopping generation early",
+                    period,
+                    loop_window,
+                    n_generated
+                );
+                break;
+            }
         }
 
         // KV cache compaction for long-context inference
@@ -3393,5 +3477,39 @@ mod tests {
         assert_eq!(sys, 0);
         assert_eq!(dropped, 40);
         assert_eq!(res.as_ref(), &(40..100).collect::<Vec<_>>()[..]);
+    }
+
+    #[test]
+    fn test_detect_degenerate_repetition_loop() {
+        // Disabled window -> never triggers
+        assert_eq!(detect_degenerate_repetition_loop(&[7; 400], 0), None);
+
+        // Single-token loop
+        assert_eq!(detect_degenerate_repetition_loop(&[42; 260], 256), Some(1));
+
+        // Realistic Gemma 4 `0.0, ` (4 tokens) repeating 70 times after a valid prefix
+        let mut loop_4: Vec<i32> = (1000..1200).collect();
+        for _ in 0..70 {
+            loop_4.extend_from_slice(&[10, 11, 10, 12]);
+        }
+        assert_eq!(detect_degenerate_repetition_loop(&loop_4, 256), Some(4));
+
+        // Legitimate 48-hour dry precipitation array (48 * 4 = 192 tokens < 256) -> NOT flagged
+        let mut dry_48h: Vec<i32> = (1000..1200).collect();
+        for _ in 0..48 {
+            dry_48h.extend_from_slice(&[10, 11, 10, 12]);
+        }
+        assert_eq!(detect_degenerate_repetition_loop(&dry_48h, 256), None);
+
+        // Multi-line block repetition (period 32 repeated 10 times = 320 tokens)
+        let mut block_32: Vec<i32> = vec![999, 998];
+        for _ in 0..10 {
+            block_32.extend(1..=32);
+        }
+        assert_eq!(detect_degenerate_repetition_loop(&block_32, 256), Some(32));
+
+        // Varied normal output -> NOT flagged
+        let varied: Vec<i32> = (0..500).collect();
+        assert_eq!(detect_degenerate_repetition_loop(&varied, 256), None);
     }
 }
