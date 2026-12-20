@@ -1021,12 +1021,14 @@ pub fn generate_from_loaded(
         .and_then(|s| s.parse::<u32>().ok())
         .filter(|&u| u >= 64);
     let n_batch = if loaded.all_layers_on_gpu {
-        loaded.config.n_batch.max(2048).min(n_ctx_limit)
+        let target = env_ubatch.unwrap_or(2048).max(2048);
+        loaded.config.n_batch.max(target).min(n_ctx_limit)
     } else if is_expert_streaming {
         let target = env_ubatch.unwrap_or(1024);
         loaded.config.n_batch.max(target).min(n_ctx_limit)
     } else {
-        loaded.config.n_batch
+        let target = env_ubatch.unwrap_or(loaded.config.n_batch);
+        loaded.config.n_batch.max(target).min(n_ctx_limit)
     };
     let n_threads = loaded.config.n_threads;
     let default_ubatch = if loaded.all_layers_on_gpu {

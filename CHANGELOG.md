@@ -4,6 +4,13 @@ All notable changes to the **Hypura** project are documented in this file.
 
 ---
 
+## [0.3.6] - 2026-12-20
+
+### ⚙️ Configurable Prefill Batch (`ubatch`) Setting in macOS UI
+* **Prefill Batch Selector in Settings (`⌘,`)** (`mac-app/HypuraMenuApp.swift`, `src/compute/inference.rs`): Added a **Prefill Batch** dropdown (`Auto`, `512`, `1024`, `2048`, `4096`) backed by `UserDefaults` (`hypura_prefill_ubatch`) and wired directly to `HYPURA_PREFILL_UBATCH` across full-GPU, Hybrid ExpertStreaming, and partial-offload modes. Allows tuning between low-memory `512`, balanced `1024`, and fast NVMe `2048`/`4096` cold prefills directly from the menu bar app.
+
+---
+
 ## [0.3.5] - 2026-12-20
 
 ### 🛡️ Anti-Loop Generation Guard (DRY N-gram Sampling + Periodic Loop Detector)

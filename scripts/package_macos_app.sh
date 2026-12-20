@@ -19,7 +19,7 @@ CONTENTS="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS/MacOS"
 RESOURCES_DIR="$CONTENTS/Resources"
 VERSION="$(grep '^version' "$ROOT_DIR/Cargo.toml" | head -n1 | cut -d '"' -f 2)"
-BUILD_NUMBER="${BUILD_NUMBER:-6}"
+BUILD_NUMBER="${BUILD_NUMBER:-7}"
 
 echo "Building Hypura release binary with Cargo..."
 (cd "$ROOT_DIR" && cargo build --release)
@@ -61,7 +61,7 @@ cat <<EOF > "$CONTENTS/Info.plist"
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>${VERSION:-0.3.5}</string>
+    <string>${VERSION:-0.3.6}</string>
     <key>CFBundleVersion</key>
     <string>${BUILD_NUMBER}</string>
     <key>LSMinimumSystemVersion</key>
