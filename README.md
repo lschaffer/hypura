@@ -40,7 +40,7 @@
 * **Hybrid Metal+NVMe MoE, `1024/1024` Prefill & Live SSE Progress (v0.3.0–v0.3.2)**: Keeps ~26–28/40 hot MoE layers directly on Metal GPU while streaming overflow layers from permanent demand-paged virtual slots with background co-activation prefetching — running **`Qwen4-35B-A3B` (33.59 GiB / 56.4B params)** at **`56–68 tok/s` prefill** (`1024/1024`) and **`9–13.8 tok/s` generation** on a 24 GB Mac mini M4 Pro, while streaming live prefill progress (`hypura_status` + `delta.reasoning_content`) and ETA to clients and the Dashboard.
 * **Context-Independent Disk KV Prefix Cache & Lossless N-gram Speculative Decoding**: Saves large 3K–35K+ agentic system+tools prefixes to `~/.hypura/kv_cache/` for **`~0.2s` restore** across restarts, model switches, and growing context windows (4K–256K UI presets + smart system-preserving overflow), and delivers up to **33.1 tok/s** (**2.08× faster**) on dense 24B coding models (`Devstral-Small-2-24B`). See **[docs/PERFORMANCE_OPTIMIZATIONS.md](docs/PERFORMANCE_OPTIMIZATIONS.md)**.
 * **Multimodal Vision (`libmtmd` / `image_url`) & Full Model Management**: Auto-discovers `mmproj*.gguf` projectors for OpenAI `image_url` (`data:image/...;base64,...` / `file://...`) requests, plus `pull`/`rm`/`list` across Ollama Registry, Hugging Face Tree API, and `~/.ollama/models`.
-* **Up-to-date `llama.cpp` Backend (`e1c548b6b`)**: Native `qwen4` / `qwen4exp`, `libmtmd` vision, modern 2026 quantizations (`NVFP4`, `MXFP4`, `Q2_0`, `Q1_0`, `TQ1_0`, `TQ2_0`, `F8_E4M3`), multi-shard split GGUFs, and Apple Accelerate BLAS (`AMX`).
+* **Compact SWA KV Cache (`swa_full=false`) & Up-to-date `llama.cpp` (`80d05b1e6`)**: Shrinks Gemma 4 26B SWA KV cache from `5.1 GiB` to **`212.5 MiB`** (~4.9 GB Metal VRAM freed) for **11.8× faster** 36K+ long-context prefill (`377–1,405 tok/s`, `38 tok/s` decode), alongside native `qwen4` / `qwen4exp`, Metal BF16 & `TQ1_0`, `libmtmd` vision, modern 2026 quantizations (`NVFP4`, `MXFP4`, `Q2_0`, `Q1_0`, `TQ1_0`, `TQ2_0`, `F8_E4M3`), multi-shard split GGUFs, and Apple Accelerate BLAS (`AMX`).
 
 ---
 
@@ -50,7 +50,7 @@
 
 | Model | Active / Total | Size | Mode | Prefill / Gen Speed | Recommended `ctx` | Notes |
 | :--- | :--- | :---: | :--- | :---: | :---: | :--- |
-| **`lklimek/gemma4-text:26b-a4b-it-qat`** | 4B / 26B MoE | 13.4 GB | Full Metal | **35–55 tok/s** | `32768` (`q8_0`) | Best speed + multi-tool balance |
+| **`lklimek/gemma4-text:26b-a4b-it-qat`** | 4B / 26B MoE | 13.4 GB | Full Metal (`swa_full=false`) | **377–1,405 tok/s** prefill / **38–55 tok/s** gen | `49152` (`q8_0`) | Best speed + multi-tool balance (`212.5 MiB` SWA KV, `0.33s` cached turn) |
 | **`Devstral-Small-2-24B-Instruct-2512`** | 24B Dense | 14.3 GB | Full Metal + N-gram Spec | **33.1 tok/s** *(15.9 base)* | `16384`–`32768` (`q8_0`) | **2.08× coding speedup** (66% n-gram accept, 0 MB extra VRAM) |
 | **`Qwen 4 35B-A3B` (`qwen4-35b-a3b-q4_k_m`)** | 3B / 56.4B MoE+PLE | 33.6 GB | Hybrid Metal+NVMe (~26–28L GPU / 12–14L NVMe) | **56–68 tok/s** prefill / **9–13.8 tok/s** gen | `65536` (`q8_0`) | 13.1 GB lazy PLE (`0 GB` RAM) + `~0.2s` Disk KV reuse |
 | **`Qwen 3.8 27B` (`qwen3.8:27b`)** | 27B Hybrid SSM | 15.7 GB | Full Metal | **14–17 tok/s** | `16384`–`32768` (`q8_0`) | Top dense coding quality; tiny hybrid KV cache |
@@ -82,7 +82,7 @@ See **[docs/REAL_WORLD_TESTS.md](docs/REAL_WORLD_TESTS.md)** for detailed evalua
 ## 📦 Installation
 
 ### Option 1: Download Signed & Notarized macOS App (Recommended)
-1. Download **`Hypura-v0.3.3-macOS-arm64.dmg`** from **[GitHub Releases](https://github.com/lschaffer/hypura/releases/latest)**.
+1. Download **`Hypura-v0.3.4-macOS-arm64.dmg`** from **[GitHub Releases](https://github.com/lschaffer/hypura/releases/latest)**.
 2. Drag **Hypura** into `/Applications` and launch it — the `⚡` icon appears in your Menu Bar.
 3. Click **Install CLI** in the menu bar to link `~/.local/bin/hypura` for terminal use (`hypura list`, `hypura pull`, `hypura serve`).
 
