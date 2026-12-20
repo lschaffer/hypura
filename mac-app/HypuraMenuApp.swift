@@ -1,4 +1,5 @@
 import Cocoa
+import Darwin
 
 class AppDelegate: NSObject, NSApplicationDelegate {
     static let contextSizeOptions: [(value: Int, label: String)] = [
@@ -307,11 +308,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         task.environment = env
 
         let logPath = "/tmp/hypura.log"
-        if !fm.fileExists(atPath: logPath) {
-            fm.createFile(atPath: logPath, contents: nil)
-        }
-        if let logHandle = FileHandle(forWritingAtPath: logPath) {
-            logHandle.seekToEndOfFile()
+        // Open with O_APPEND so in-place log truncation (Clear button) never detaches
+        // the running server's stdout/stderr or creates sparse null-byte holes.
+        let logFd = Darwin.open(logPath, O_WRONLY | O_CREAT | O_APPEND, 0o644)
+        if logFd >= 0 {
+            let logHandle = FileHandle(fileDescriptor: logFd, closeOnDealloc: true)
             task.standardOutput = logHandle
             task.standardError = logHandle
         }
@@ -883,7 +884,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func clearLogsAction() {
         let path = "/tmp/hypura.log"
-        try? "".write(toFile: path, atomically: true, encoding: .utf8)
+        // Truncate in-place to preserve the file inode so the running hypura-bin
+        // process (opened with O_APPEND) continues writing live logs into this file.
+        if Darwin.truncate(path, 0) != 0 {
+            if let handle = FileHandle(forWritingAtPath: path) {
+                handle.truncateFile(atOffset: 0)
+                handle.closeFile()
+            }
+        }
         lastLogOffset = 0
         logTextView?.string = ""
     }
