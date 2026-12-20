@@ -25,6 +25,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     let keyKvQuant = "hypura_kv_quant"
     let keyStreamPrefillReasoning = "hypura_stream_prefill_reasoning"
     let keyAllowLan = "hypura_allow_lan"
+    let keyKeepOnTop = "hypura_keep_on_top"
 
     func folderHasModels(_ path: String) -> Bool {
         let fm = FileManager.default
@@ -136,6 +137,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    var keepOnTop: Bool {
+        get {
+            return UserDefaults.standard.bool(forKey: keyKeepOnTop)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: keyKeepOnTop)
+        }
+    }
+
     var bindHost: String {
         return allowLan ? "0.0.0.0" : "127.0.0.1"
     }
@@ -157,6 +167,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var logTimer: Timer?
     var lastLogOffset: UInt64 = 0
     var autoScrollCheckbox: NSButton?
+    var logKeepOnTopCheckbox: NSButton?
+    var dashKeepOnTopCheckbox: NSButton?
 
     // Dashboard & Models window UI
     var dashboardWindow: NSWindow?
@@ -644,6 +656,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func openLogWindow() {
         if let window = logWindow {
+            applyWindowFloatingState()
             refreshLogsFromDisk(initial: false)
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
@@ -660,6 +673,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         window.minSize = NSSize(width: 550, height: 350)
         window.center()
         window.isReleasedWhenClosed = false
+        window.hidesOnDeactivate = false
+        window.level = keepOnTop ? .floating : .normal
 
         let contentView = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
         contentView.autoresizingMask = [.width, .height]
@@ -686,11 +701,18 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         toolbar.addSubview(copyBtn)
 
         let autoScrollBtn = NSButton(checkboxWithTitle: "Auto-scroll", target: self, action: #selector(toggleAutoScroll))
-        autoScrollBtn.frame = NSRect(x: 425, y: 10, width: 100, height: 20)
+        autoScrollBtn.frame = NSRect(x: 425, y: 10, width: 95, height: 20)
         autoScrollBtn.state = .on
         autoScrollBtn.font = NSFont.systemFont(ofSize: 11)
         toolbar.addSubview(autoScrollBtn)
         self.autoScrollCheckbox = autoScrollBtn
+
+        let logPinBtn = NSButton(checkboxWithTitle: "Keep on Top", target: self, action: #selector(toggleKeepOnTopAction(_:)))
+        logPinBtn.frame = NSRect(x: 525, y: 10, width: 110, height: 20)
+        logPinBtn.state = keepOnTop ? .on : .off
+        logPinBtn.font = NSFont.systemFont(ofSize: 11)
+        toolbar.addSubview(logPinBtn)
+        self.logKeepOnTopCheckbox = logPinBtn
 
         let openFileBtn = NSButton(title: "Open in TextEdit...", target: self, action: #selector(viewLogsAction))
         openFileBtn.frame = NSRect(x: 650, y: 7, width: 135, height: 26)
@@ -837,8 +859,24 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         NSWorkspace.shared.open(URL(fileURLWithPath: path))
     }
 
+    func applyWindowFloatingState() {
+        let lvl: NSWindow.Level = keepOnTop ? .floating : .normal
+        dashboardWindow?.hidesOnDeactivate = false
+        dashboardWindow?.level = lvl
+        logWindow?.hidesOnDeactivate = false
+        logWindow?.level = lvl
+        dashKeepOnTopCheckbox?.state = keepOnTop ? .on : .off
+        logKeepOnTopCheckbox?.state = keepOnTop ? .on : .off
+    }
+
+    @objc func toggleKeepOnTopAction(_ sender: NSButton) {
+        self.keepOnTop = (sender.state == .on)
+        applyWindowFloatingState()
+    }
+
     @objc func openDashboardWindow() {
         if let window = dashboardWindow {
+            applyWindowFloatingState()
             refreshDashboardStatus()
             refreshModelsAndProfiles()
             window.makeKeyAndOrderFront(nil)
@@ -855,6 +893,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         window.title = "Hypura Dashboard & Models"
         window.center()
         window.isReleasedWhenClosed = false
+        window.hidesOnDeactivate = false
+        window.level = keepOnTop ? .floating : .normal
 
         let tabView = NSTabView(frame: NSRect(x: 12, y: 12, width: 596, height: 446))
 
@@ -947,6 +987,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         refreshBtn.frame = NSRect(x: 16, y: 14, width: 120, height: 28)
         refreshBtn.bezelStyle = .rounded
         dv.addSubview(refreshBtn)
+
+        let dashPinBtn = NSButton(checkboxWithTitle: "Keep on Top", target: self, action: #selector(toggleKeepOnTopAction(_:)))
+        dashPinBtn.frame = NSRect(x: 156, y: 17, width: 140, height: 22)
+        dashPinBtn.state = keepOnTop ? .on : .off
+        dv.addSubview(dashPinBtn)
+        self.dashKeepOnTopCheckbox = dashPinBtn
 
         let logBtn = NSButton(title: "Open Live Logs...", target: self, action: #selector(openLogWindow))
         logBtn.frame = NSRect(x: 424, y: 14, width: 140, height: 28)

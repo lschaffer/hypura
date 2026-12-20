@@ -436,6 +436,14 @@ impl LlamaContext {
         params.n_threads_batch = n_threads;
         params.offload_kqv = true;
         params.op_offload = op_offload;
+        // Use compact sliding-window KV caches instead of full-size SWA buffers unless
+        // explicitly overridden via `HYPURA_SWA_FULL=1`. On Gemma 4 26B at 48K-64K ctx,
+        // this shrinks the 25 SWA layers' KV buffer from ~5.1 GiB down to ~200 MiB (~4.9 GiB
+        // Metal VRAM saved on 24 GB Macs); Hypura already handles `n_swa > 0` prefix reuse
+        // via exact-prefix Disk KV snapshots.
+        params.swa_full = std::env::var("HYPURA_SWA_FULL")
+            .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+            .unwrap_or(false);
 
         let arch = model.architecture().unwrap_or_default();
         let is_inkling2 = arch.starts_with("inkling2");
