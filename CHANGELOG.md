@@ -4,6 +4,15 @@ All notable changes to the **Hypura** project are documented in this file.
 
 ---
 
+## [0.3.5] - 2026-12-20
+
+### 🛡️ Anti-Loop Generation Guard (DRY N-gram Sampling + Periodic Loop Detector)
+* **DRY (Don't Repeat Yourself) N-gram Repetition Sampler** (`src/compute/ffi.rs`, `src/compute/inference.rs`): Enabled `llama_sampler_init_dry` across all generation paths via `LlamaSampler::new_with_model(...)` with conservative coding/JSON/array-safe defaults (`dry_multiplier = 0.5`, `dry_base = 1.25`, `dry_allowed_length = 12`, `dry_penalty_last_n = 256`, breakers `["\n", ":", "\"", "*"]`, overridable via `HYPURA_DRY_MULTIPLIER`) to prevent runaway multi-token loops (such as infinite `0.0, 0.0, ...` in large A2UI/JSON arrays) without perturbing normal code or short numeric series.
+* **256-Token Periodic Repetition-Loop Early Stop** (`src/compute/inference.rs`): Added `detect_degenerate_repetition_loop(...)` (overridable via `HYPURA_LOOP_DETECT_TOKENS`, `0` = disabled) to catch exact repeating token cycles of period `1..=64` spanning 256 trailing tokens (~4–5s) instead of burning thousands of tokens until `max_tokens`.
+* **Homebrew Cask & Tap Fix** (`packaging/homebrew/Casks/hypura.rb`): Updated `depends_on macos:` to modern `:ventura` symbol syntax and documented `brew trust lschaffer/tap` for third-party Homebrew taps.
+
+---
+
 ## [0.3.4] - 2026-12-20
 
 ### ⚡ 11.8× Faster Gemma 4 Long-Context Prefill (`swa_full=false`), `llama.cpp` Upgrade, Keep-on-Top UI & Tool-Call Parser Guard
