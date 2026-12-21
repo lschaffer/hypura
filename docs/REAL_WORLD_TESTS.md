@@ -2,6 +2,8 @@
 
 This document records real-world agentic benchmarks and end-to-end multi-step tool-calling workflows evaluated on **Hypura** running on Apple Silicon.
 
+> 📊 **Head-to-Head 24 GB M4 Pro Live Benchmark (`Qwen 4 35B-A3B` vs `Gemma 4 26B` vs `Muse Glimmer 1.5 30B`)**: see **[docs/LIVE_BENCHMARK_24GB_M4_PRO.md](LIVE_BENCHMARK_24GB_M4_PRO.md)** and the reproducible runner [`scripts/bench_live_compare.py`](../scripts/bench_live_compare.py).
+
 ---
 
 ## 🎬 Video Demonstrations

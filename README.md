@@ -75,7 +75,7 @@ Hypura has been verified in production multi-turn agentic & MCP workflows:
 * 📺 **[CumulusAI + Hypura: Run an Oversized Qwen 3.8 27B on Mac mini M4 Pro](https://youtu.be/brzBlL2LutQ)** — Multi-station telemetry queries, temperature filtering, reasoning, and chart formatting on 24 GB Unified RAM.
 * 📺 **[Tealkit + Hypura: Cross-Platform Native Agent Workflow](https://youtu.be/i28xrFum3KM)** — Windows 11 client orchestrating multi-step agent actions over LAN to Hypura on Apple Silicon.
 
-See **[docs/REAL_WORLD_TESTS.md](docs/REAL_WORLD_TESTS.md)** for detailed evaluations and agent benchmarks.
+See **[docs/REAL_WORLD_TESTS.md](docs/REAL_WORLD_TESTS.md)** and **[docs/LIVE_BENCHMARK_24GB_M4_PRO.md](docs/LIVE_BENCHMARK_24GB_M4_PRO.md)** (head-to-head `Qwen 4 35B-A3B` vs `Gemma 4 26B` vs `Muse Glimmer 1.5 30B` + [`scripts/bench_live_compare.py`](scripts/bench_live_compare.py)) for detailed evaluations and live agent benchmarks.
 
 ---
 
