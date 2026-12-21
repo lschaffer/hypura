@@ -30,7 +30,7 @@
 
 * **Models that fit in Unified Memory** run at maximum Metal GPU speed — boosted by **Lossless Prompt-Lookup N-gram Speculative Decoding** (up to **2×+ faster** on coding & tool-calling tasks with **0 MB extra VRAM**), fused quantized Flash Attention (`Q8_0`/`Q4_0`), `2048/1024` Metal prefill batches, persistent KV prefix reuse, and Apple Accelerate AMX BLAS.
 * **Models larger than Unified Memory** stream seamlessly across **GPU (Metal) $\to$ RAM $\to$ NVMe** without crashing macOS, using MoE expert-router interception, neuron caching (99.5% hit rate), and dense FFN pooling.
-* **Drop-in OpenAI (`/v1/*`) & Ollama (`/api/*`) compatibility** with native multi-turn tool calling for **Qwen 3/3.5/3.8/4, Gemma 4, Devstral / Mistral 3, GPT-OSS (Harmony), Granite 4, Nemotron, GLM-4, and Inkling 2**.
+* **Drop-in OpenAI (`/v1/*`) & Ollama (`/api/*`) compatibility** with native multi-turn tool calling for **Qwen 3/3.5/3.8/4, Gemma 4, Muse Glimmer 1.5 (ATEM), Devstral / Mistral 3, GPT-OSS (Harmony), Granite 4, Nemotron, GLM-4, and Inkling 2**.
 
 ---
 
@@ -82,7 +82,7 @@ See **[docs/REAL_WORLD_TESTS.md](docs/REAL_WORLD_TESTS.md)** and **[docs/LIVE_BE
 ## 📦 Installation
 
 ### Option 1: Download Signed & Notarized macOS App (Recommended)
-1. Download **`Hypura-v0.3.6-macOS-arm64.dmg`** from **[GitHub Releases](https://github.com/lschaffer/hypura/releases/latest)**.
+1. Download **`Hypura-v0.3.7-macOS-arm64.dmg`** from **[GitHub Releases](https://github.com/lschaffer/hypura/releases/latest)**.
 2. Drag **Hypura** into `/Applications` and launch it — the `⚡` icon appears in your Menu Bar.
 3. Click **Install CLI** in the menu bar to link `~/.local/bin/hypura` for terminal use (`hypura list`, `hypura pull`, `hypura serve`).
 
