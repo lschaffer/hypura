@@ -23,7 +23,7 @@ Real-world head-to-head comparison of **Qwen 4 35B-A3B** (oversized Hybrid Metal
 | **Cold Prefill Speed** | **`386.0 tok/s`** *(peak `1,405 tok/s`)* | `55.0 tok/s` avg | **`111.6 tok/s`** *(peak `127.3 tok/s`)* | **`89.3 tok/s`** *(peak `101.9 tok/s`)* |
 | **Disk KV Restore (Turn 2)** | **`~40–300 ms`** (`36,989/37,022`) | `667 ms` (`34,716/38,783`) | **`175 ms`** (`34,716/36,146`) | **`108 ms`** (`42,676/43,748` in-memory + `329 MiB` Disk KV) |
 | **Cached Follow-Up Prefill** | **`0.29s`** (`33` tok) / **`1.50s`** (`317` tok) | `56.0s` (`4,067` tok @ `72.6 tok/s`) | **`17.1s`** (`1,430` tok @ `83.8 tok/s`) | **`13.6s`** (`1,072` tok @ `78.8 tok/s`) |
-| **Generation Speed** | **`38–55 tok/s`** | `7.3–13.2 tok/s` | **`10.6–19.1 tok/s`** *(new record!)* | **`12.3–12.7 tok/s`** *(Turn 1 & Turn 2)* |
+| **Generation Speed** | **`38–55 tok/s`** | `7.3–13.2 tok/s` | **`10.6–19.1 tok/s`** *(730 tok in `38.3s`)* | **`12.3–12.4 tok/s`** *(437 tok in `35.2s`)* |
 | **Mac mini Fan Noise** | High (GPU pinned ~100%) | **Low / quiet** | **Low / quiet** | High (GPU pinned ~100%) |
 | **Tool-Call Compliance** | Native (`<|tool_call>`) | Native (Qwen XML `<function=...>`) | Native (Qwen XML `<function=...>`) | Works via `<tool_call>` JSON *(native ATEM optional)* |
 
