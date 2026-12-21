@@ -14,9 +14,9 @@
 [![API](https://img.shields.io/badge/API-OpenAI%20%2B%20Ollama-2563eb?style=for-the-badge)](#http-server-openai--ollama-compatible)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](LICENSE)
 
-> **Run 33.6 GiB `Qwen4-35B-A3B` (56.4B params) on a 24 GB Mac mini M4 Pro at `56–68 tok/s` prefill, `9–13.8 tok/s` generation, and `0.2s` Disk KV restore for 35K-token tool prompts** — in a native, notarized macOS Menu Bar app.
+> **Run 33.6 GiB `Qwen4-35B-A3B` (56.4B params) on a 24 GB Mac mini M4 Pro at `111.6 tok/s` prefill (`ubatch=2048`), up to `19.1 tok/s` generation, and `91–175 ms` Disk KV restore for 35K–42K-token tool prompts** — in a native, notarized macOS Menu Bar app.
 >
-> **[⬇ Download Latest Notarized macOS Installer (`.dmg`)](https://github.com/lschaffer/hypura/releases/latest)**
+> **[⬇ Download Latest Notarized macOS Installer (`.dmg`)](https://github.com/lschaffer/hypura/releases/latest)** &nbsp;|&nbsp; **[📊 Live 24 GB M4 Pro Benchmark (`Gemma 4` vs `Qwen 4` vs `Muse Glimmer 1.5`)](docs/LIVE_BENCHMARK_24GB_M4_PRO.md)**
 
 > [!NOTE]
 > **Transparency / Development Model:** The code in this fork is authored by AI coding agents (**Antigravity**), while architecture decisions, hardware benchmarking, real-world testing, code signing/notarization, and releases are **directed, verified, and maintained by a human**.
@@ -50,20 +50,15 @@
 
 | Model | Active / Total | Size | Mode | Prefill / Gen Speed | Recommended `ctx` | Notes |
 | :--- | :--- | :---: | :--- | :---: | :---: | :--- |
-| **`lklimek/gemma4-text:26b-a4b-it-qat`** | 4B / 26B MoE | 13.4 GB | Full Metal (`swa_full=false`) | **377–1,405 tok/s** prefill / **38–55 tok/s** gen | `49152` (`q8_0`) | Best speed + multi-tool balance (`212.5 MiB` SWA KV, `0.33s` cached turn) |
+| **`lklimek/gemma4-text:26b-a4b-it-qat`** | 4B / 26B MoE | 13.4 GB | Full Metal (`swa_full=false`) | **372–1,405 tok/s** prefill / **36–55 tok/s** gen | `49152` (`q8_0`) | Fastest overall (`91 ms` Disk KV restore, `34.4s` 3-turn autonomous test) |
+| **`Qwen 4 35B-A3B` (`qwen4-35b-a3b-q4_k_m`)** | 3B / 56.4B MoE+PLE | 33.6 GB | Hybrid Metal+NVMe (~25L GPU / 15L NVMe) | **111.6–127.3 tok/s** prefill (`ubatch=2048`) / **10.6–19.1 tok/s** gen | `65536` (`q8_0`) | 13.1 GB lazy PLE (`0 GB` RAM), `175 ms` Disk KV reuse, **quiet Mac fan** |
+| **`Muse Glimmer 1.5 30B` (`muse-glimmer-1.5-latest`)** | 30B Dense + SWA | 15.0 GB | Full Metal (`swa_full=false`) | **89.3 tok/s** prefill / **12.4–12.7 tok/s** gen | `65536` (`q8_0`) | Native ATEM tool calling (`525 MiB` KV @ 64K, `102 ms` Disk KV restore) |
 | **`Devstral-Small-2-24B-Instruct-2512`** | 24B Dense | 14.3 GB | Full Metal + N-gram Spec | **33.1 tok/s** *(15.9 base)* | `16384`–`32768` (`q8_0`) | **2.08× coding speedup** (66% n-gram accept, 0 MB extra VRAM) |
-| **`Qwen 4 35B-A3B` (`qwen4-35b-a3b-q4_k_m`)** | 3B / 56.4B MoE+PLE | 33.6 GB | Hybrid Metal+NVMe (~26–28L GPU / 12–14L NVMe) | **56–68 tok/s** prefill / **9–13.8 tok/s** gen | `65536` (`q8_0`) | 13.1 GB lazy PLE (`0 GB` RAM) + `~0.2s` Disk KV reuse |
 | **`Qwen 3.8 27B` (`qwen3.8:27b`)** | 27B Hybrid SSM | 15.7 GB | Full Metal | **14–17 tok/s** | `16384`–`32768` (`q8_0`) | Top dense coding quality; tiny hybrid KV cache |
 | **`Ministral 3 14B` / `Qwen 3 14B`** | 14B Dense | 8.5 GB | Full Metal + N-gram Spec | **25–45 tok/s** | `32768`–`65536` (`q8_0`) | Huge context headroom for large repos |
 | *`Inkling 2 Mini` (`inkling2_loop`)* | *5.4B / 26B Looped* | *15.5 GB* | *Requires 32 GB+ RAM* | *Partial CPU on 24 GB* | *`16384` (32 GB+ Mac)* | *48 looped layers + F16 KV exceeds 24 GB GPU limit* |
 
-### Apple M1 Max (32 GB Unified Memory, ~5.1 GB/s NVMe) — Oversized Streaming Models
-
-| Model | Size | GPU | NVMe | Mode | Hypura | vanilla llama.cpp | Notes |
-| :--- | :---: | :---: | :---: | :--- | :---: | :---: | :--- |
-| Qwen 2.5 14B Q4_K_M | 8.4 GB | 8.4 GB | — | full-resident | **21 tok/s** | ~21 tok/s | Fits in GPU; zero overhead |
-| Mixtral 8x7B Q5_K_M | 30.9 GB | 1.1 GB | 29.8 GB | expert-streaming | **2.2 tok/s** | **OOM** | All layers on Metal; 99.5% cache hit rate |
-| Llama 3.3 70B Q4_K_M | 39.6 GB | 7.8 GB | 31.8 GB | dense-FFN-streaming | **0.3 tok/s** | **OOM** | Dynamic 24-slot pool, 7-layer prefetch |
+> 📊 **Full head-to-head cold & warm Disk KV benchmark logs + reproducible runner:** **[docs/LIVE_BENCHMARK_24GB_M4_PRO.md](docs/LIVE_BENCHMARK_24GB_M4_PRO.md)** & [`scripts/bench_live_compare.py`](scripts/bench_live_compare.py).
 
 ---
 
