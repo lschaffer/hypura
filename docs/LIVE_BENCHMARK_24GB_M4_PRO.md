@@ -7,9 +7,11 @@ Real-world head-to-head comparison of **Qwen 4 35B-A3B** (oversized Hybrid Metal
 
 ---
 
-## 1. Head-to-Head Results (Verified from `/tmp/hypura.log`, Dec 20–21, 2026)
+## 1. Head-to-Head Results — Exact Same 22-Tool WSC Agrar Prompt (Dec 21, 2026)
 
-| Metric | **`gemma4-text:26b-a4b-it-qat`** | **`qwen4-35b-a3b-q4_k_m`** *(ubatch=1024)* | **`qwen4-35b-a3b-q4_k_m`** *(ubatch=2048)* | **`muse-glimmer-1.5-latest`** *(ubatch=2048)* |
+All three models were tested on the **exact same 22-tool multi-turn MCP prompt** (query `get_all_devices` for `type is wsc agrar` in CSV format and generate a concise German summary table) on **Hypura v0.3.6** (`ubatch=2048` unless noted):
+
+| Metric | **`gemma4-text:26b-a4b-it-qat`** *(ubatch=2048)* | **`qwen4-35b-a3b-q4_k_m`** *(ubatch=1024)* | **`qwen4-35b-a3b-q4_k_m`** *(ubatch=2048)* | **`muse-glimmer-1.5-latest`** *(ubatch=2048)* |
 | :--- | :---: | :---: | :---: | :---: |
 | **Architecture** | Gemma 4 MoE + SWA (25 SWA / 5 Full) | Qwen 4 MoE + DeltaNet + Lazy PLE | Qwen 4 MoE + DeltaNet + Lazy PLE | Muse Glimmer Dense + SWA (39 SWA / 13 Full) |
 | **Active / Total Params** | **4B / 26B** | **3B / 56.4B** | **3B / 56.4B** | **30B / 30B (Dense)** |
@@ -18,14 +20,16 @@ Real-world head-to-head comparison of **Qwen 4 35B-A3B** (oversized Hybrid Metal
 | **Context (`alloc_ctx`)** | `49,152` (`q8_0`) | `49,152` (`q8_0`) | `49,152` (`q8_0`) | `65,536` (`q8_0`) |
 | **KV Cache VRAM (`swa_full=false`)** | `212.5 MiB` SWA *(down from `5,100 MiB`)* | `127.5 MiB` KV + `63.1 MiB` RS | `127.5 MiB` KV + `63.1 MiB` RS | `442.0 MiB` Full + `82.9 MiB` SWA |
 | **Metal Compute Buffer** | `~900 MiB` | `1,047.1 MiB` | `2,094.1 MiB` | `928.1 MiB` |
-| **Cold Prompt Tokens** | `36,989` tok | `34,884` tok | `34,896` tok | `42,671` tok |
-| **Cold Prefill Time** | **`95.8s`** | `633.9s` *(10m 34s)* | **`312.7s`** *(5m 13s — **2.03× faster**)* | **`478.1s`** *(7m 58s)* |
-| **Cold Prefill Speed** | **`386.0 tok/s`** *(peak `1,405 tok/s`)* | `55.0 tok/s` avg | **`111.6 tok/s`** *(peak `127.3 tok/s`)* | **`89.3 tok/s`** *(peak `101.9 tok/s`)* |
-| **Disk KV Restore (Turn 2)** | **`~40–300 ms`** (`36,989/37,022`) | `667 ms` (`34,716/38,783`) | **`175 ms`** (`34,716/36,146`) | **`108 ms`** (`42,676/43,748` in-memory + `329 MiB` Disk KV) |
-| **Cached Follow-Up Prefill** | **`0.29s`** (`33` tok) / **`1.50s`** (`317` tok) | `56.0s` (`4,067` tok @ `72.6 tok/s`) | **`17.1s`** (`1,430` tok @ `83.8 tok/s`) | **`13.6s`** (`1,072` tok @ `78.8 tok/s`) |
-| **Generation Speed** | **`38–55 tok/s`** | `7.3–13.2 tok/s` | **`10.6–19.1 tok/s`** *(730 tok in `38.3s`)* | **`12.3–12.4 tok/s`** *(437 tok in `35.2s`)* |
+| **Cold Prompt Tokens** | `37,117` tok | `34,884` tok | `34,896` tok | `42,671` tok |
+| **Cold Prefill Time** | **`99.6s`** *(1m 40s)* | `633.9s` *(10m 34s)* | **`312.7s`** *(5m 13s — **2.03× faster**)* | **`478.1s`** *(7m 58s)* |
+| **Cold Prefill Speed** | **`372.6 tok/s`** *(peak `709 tok/s`)* | `55.0 tok/s` avg | **`111.6 tok/s`** *(peak `127.3 tok/s`)* | **`89.3 tok/s`** *(peak `101.9 tok/s`)* |
+| **Turns Taken** | 3 (`getgroupid` → `get_all_devices` → summary) | 2 | 2 (parallel tool call → summary) | 2 (`get_all_devices` → summary) |
+| **Cached Prefix Reuse** | `37,117` / `37,150` tok (`~0.15s`) | `34,716` tok (`667 ms` Disk KV) | `34,716` tok (**`175 ms`** Disk KV) | `42,676` tok (**`108 ms`** in-memory) |
+| **Cached CSV Prefill** | **`5.59s`** (`1,202` tok @ **`215.2 tok/s`**) | `56.0s` (`4,067` tok @ `72.6 tok/s`) | **`17.1s`** (`1,430` tok @ `83.8 tok/s`) | **`13.6s`** (`1,072` tok @ `78.8 tok/s`) |
+| **Final Generation Speed** | **`36.3–37.8 tok/s`** *(2,392 tok in `64.8s`)* | `7.3–13.2 tok/s` | **`10.6–19.1 tok/s`** *(730 tok in `38.3s`)* | **`12.3–12.4 tok/s`** *(437 tok in `35.2s`)* |
+| **End-to-End Total Time** | **`3m 13s` (`193s`)** *(~2m w/ thinking off)* | `~12m` | **`6m 26s` (`386s`)** | **`8m 58s` (`538s`)** |
 | **Mac mini Fan Noise** | High (GPU pinned ~100%) | **Low / quiet** | **Low / quiet** | High (GPU pinned ~100%) |
-| **Tool-Call Compliance** | Native (`<|tool_call>`) | Native (Qwen XML `<function=...>`) | Native (Qwen XML `<function=...>`) | Works via `<tool_call>` JSON *(native ATEM optional)* |
+| **Output & Analysis Quality** | Detected shifted CSV columns (verbose ~2K CoT) | Good | **Best:** concise CoT, flagged `⚠️` anomalies & `1007.8 hPa` | Concise table (0 CoT), noted ambiguous cols, kept literal CSV order |
 
 ---
 
