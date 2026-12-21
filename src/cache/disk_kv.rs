@@ -409,6 +409,46 @@ pub fn find_system_prefix_char_end(prompt: &str) -> Option<usize> {
             }
         }
     }
+    // Muse Glimmer / Muse Spark Open `<|start|>system<|message|>...<|eot|>`
+    if prompt.starts_with("<|start|>system<|message|>") {
+        if let Some(end) = prompt.find("<|eot|>") {
+            let after = end + "<|eot|>".len();
+            if after < prompt.len() {
+                return Some(after);
+            }
+        }
+    }
+    None
+}
+
+/// Detect the character offset immediately BEFORE the trailing assistant generation-prompt
+/// suffix (e.g. `<|im_start|>assistant\n<think>\n`, `<|turn>model\n<|channel>thought\n`,
+/// `<|start|>assistant`, `<|message_model|>`).
+///
+/// Persisting a multi-turn Disk KV snapshot at this boundary (just 2–5 tokens earlier than
+/// the full prompt end) ensures Turn `N+1` hits Turn `N`'s snapshot even when the client
+/// strips `<think>...</think>` or formats the historical assistant turn without `<think>\n`.
+pub fn find_turn_prefix_char_end(prompt: &str) -> Option<usize> {
+    const SUFFIXES: &[&str] = &[
+        "<|im_start|>assistant\n<think>\n\n</think>\n\n",
+        "<|im_start|>assistant\n<think>\n",
+        "<|im_start|>assistant\n",
+        "<|turn>model\n<|channel>thought\n<channel|>",
+        "<|turn>model\n<|channel>thought\n",
+        "<|turn>model\n",
+        "<|start|>assistant",
+        "<|message_model|>",
+        "<start_of_turn>model\n",
+        "<|start_of_role|>assistant<|end_of_role|>",
+        "[THINK]\n",
+    ];
+    for suffix in SUFFIXES {
+        if let Some(prefix) = prompt.strip_suffix(suffix) {
+            if !prefix.is_empty() {
+                return Some(prefix.len());
+            }
+        }
+    }
     None
 }
 
@@ -486,5 +526,24 @@ mod tests {
         let p = "<|im_start|>system\n# Tools\n...<|im_end|>\n<|im_start|>user\nHi<|im_end|>";
         let idx = find_system_prefix_char_end(p).unwrap();
         assert_eq!(&p[..idx], "<|im_start|>system\n# Tools\n...<|im_end|>\n");
+
+        let muse = "<|start|>system<|message|>Meta...<|eot|><|start|>user<|message|>Hi<|eot|><|start|>assistant";
+        let midx = find_system_prefix_char_end(muse).unwrap();
+        assert_eq!(&muse[..midx], "<|start|>system<|message|>Meta...<|eot|>");
+    }
+
+    #[test]
+    fn test_find_turn_prefix_char_end() {
+        let qwen = "<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think>\n";
+        let qidx = find_turn_prefix_char_end(qwen).unwrap();
+        assert_eq!(&qwen[..qidx], "<|im_start|>user\nHi<|im_end|>\n");
+
+        let gemma = "<|turn>user\nHi<turn|>\n<|turn>model\n<|channel>thought\n";
+        let gidx = find_turn_prefix_char_end(gemma).unwrap();
+        assert_eq!(&gemma[..gidx], "<|turn>user\nHi<turn|>\n");
+
+        let muse = "<|start|>user<|message|>Hi<|eot|><|start|>assistant";
+        let midx = find_turn_prefix_char_end(muse).unwrap();
+        assert_eq!(&muse[..midx], "<|start|>user<|message|>Hi<|eot|>");
     }
 }

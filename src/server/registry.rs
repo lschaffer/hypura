@@ -143,7 +143,16 @@ impl ModelRegistry {
 
         let entries = match fs::read_dir(current_dir) {
             Ok(e) => e,
-            Err(_) => return,
+            Err(e) => {
+                if depth == 0 {
+                    tracing::warn!(
+                        "Cannot read models directory {:?}: {} (on macOS, check System Settings -> Privacy & Security -> Files & Folders -> Removable Volumes)",
+                        current_dir,
+                        e
+                    );
+                }
+                return;
+            }
         };
 
         for entry in entries.flatten() {

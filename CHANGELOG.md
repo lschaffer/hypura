@@ -4,6 +4,18 @@ All notable changes to the **Hypura** project are documented in this file.
 
 ---
 
+## [0.3.7] - 2026-12-21
+
+### ✨ Native Muse Glimmer 1.5 Support, Faster Multi-Turn Disk KV Reuse & Live Log Clear Fix
+* **Native Meta Muse Glimmer 1.5 / Muse Spark Open Support** (`src/server/chat.rs`, `src/server/streaming.rs`, `src/compute/inference.rs`, `src/cache/disk_kv.rs`):
+  * Added native `format_muse_glimmer_chat_prompt` (`<|start|>system<|message|>...<|eot|>`, `<|eom|>`, `to=self` / `to=commentary` / `to=user`, ATEM `<atem:function_calls>` declarations, configurable `Reasoning strength: 8/32/256/512`).
+  * Added ATEM `<atem:invoke>` / `<atem:parameter>` tool-call parser, `<|eot|>` early stop, `to=self<|message|>...<|eom|>` stream filtering, and Muse system-prefix boundary detection for Disk KV caching (eliminating duplicate answer echoes under fallback ChatML).
+* **Multi-Turn Disk KV & State Checkpoint Suffix Fix** (`src/cache/disk_kv.rs`, `src/compute/inference.rs`): Added `find_turn_prefix_char_end` so multi-turn Disk KV and hybrid in-memory checkpoints are saved right *before* the trailing generation suffix (`<|im_start|>assistant\n<think>\n`, `<|turn>model\n<|channel>thought\n`, `<|start|>assistant`). Prevents Turn `N+1` from missing Turn `N`'s snapshot when clients strip `<think>` in history (cutting Qwen 4 Turn 4 re-prefills from `~68s` down to `~7s`!).
+* **Wider Degenerate Loop Guard (`max_period = 192`)** (`src/compute/inference.rs`): Expanded periodic token-loop detection from 64 → 192 tokens to catch repeating full-paragraph loops in addition to short numeric cycles.
+* **Live Log Window `Clear` Fix & macOS TCC Warning** (`mac-app/HypuraMenuApp.swift`, `src/server/registry.rs`): Opens `/tmp/hypura.log` with `O_APPEND` and truncates in-place (`Darwin.truncate`) so clicking **Clear** never detaches the running server's logs, and logs an explicit warning if macOS Removable Volumes permissions block reading a models folder.
+
+---
+
 ## [0.3.6] - 2026-12-20
 
 ### ⚙️ Configurable Prefill Batch (`ubatch`) Setting in macOS UI

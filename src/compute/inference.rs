@@ -5,7 +5,9 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-use crate::cache::disk_kv::{find_system_prefix_char_end, DiskKvCache, MIN_DISK_KV_TOKENS};
+use crate::cache::disk_kv::{
+    find_system_prefix_char_end, find_turn_prefix_char_end, DiskKvCache, MIN_DISK_KV_TOKENS,
+};
 use crate::compute::ffi::*;
 use crate::compute::nvme_backend::{
     build_override_patterns, eval_callback, HypuraBuftController, LayerStatus, PrefetchState,
@@ -785,7 +787,7 @@ pub fn detect_degenerate_repetition_loop(tokens: &[i32], window: usize) -> Optio
         return None;
     }
     let n = tokens.len();
-    let max_period = (window / 4).min(64);
+    let max_period = 192.min(n.saturating_sub(window));
     for period in 1..=max_period {
         if n < window + period {
             continue;
@@ -833,7 +835,7 @@ pub fn should_stop_early(generated_text: &str, custom_stops: &[String]) -> bool 
         return true;
     }
 
-    // 4. Granite & Gemma stop / turn boundary tokens
+    // 4. Granite, Gemma & Muse Glimmer stop / turn boundary tokens
     if generated_text.contains("<|end_of_text|>")
         || generated_text.contains("<|end_of_turn|>")
         || generated_text.contains("<|start_of_role|>")
@@ -841,6 +843,7 @@ pub fn should_stop_early(generated_text: &str, custom_stops: &[String]) -> bool 
         || generated_text.contains("<start_of_turn>")
         || generated_text.contains("<turn|>")
         || generated_text.contains("<|turn|>")
+        || generated_text.contains("<|eot|>")
     {
         return true;
     }
@@ -1343,6 +1346,33 @@ pub fn generate_from_loaded(
         None
     };
 
+    // Detect clean turn-end boundary right BEFORE the trailing generation suffix
+    // (e.g. `<|im_start|>assistant\n<think>\n`, `<|turn>model\n<|channel>thought\n`,
+    // `<|start|>assistant`) so multi-turn Disk KV snapshots match Turn N+1 even when the
+    // client strips `<think>` in historical assistant turns.
+    let turn_prefix_split: Option<usize> = if disk_kv_cache.is_some()
+        && eval_tokens.len() >= MIN_DISK_KV_TOKENS + 2
+    {
+        find_turn_prefix_char_end(prompt).and_then(|char_end| {
+            let turn_toks = loaded.model.tokenize(&prompt[..char_end], true, true);
+            let tlen = turn_toks.len();
+            let min_after = sys_prefix_split
+                .map(|s| s + MIN_DISK_KV_TOKENS / 2)
+                .unwrap_or(reused_len + MIN_DISK_KV_TOKENS);
+            if tlen >= MIN_DISK_KV_TOKENS
+                && tlen >= min_after
+                && tlen < eval_tokens.len()
+                && eval_tokens.starts_with(&turn_toks)
+            {
+                Some(tlen)
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
+
     let tokens_to_decode = eval_tokens.len().saturating_sub(reused_len);
     let session_n_ctx = loaded.cached_session.as_ref().map(|s| s.n_ctx).unwrap_or(effective_ctx);
     tracing::info!(
@@ -1438,31 +1468,71 @@ pub fn generate_from_loaded(
             Ok(())
         };
 
+        let mut cursor = reused_len;
         if let Some(split_pos) = sys_prefix_split {
-            if let Err(e) = decode_range(session, &eval_tokens[reused_len..split_pos]) {
-                prefill_err = Some(e);
-            } else {
-                if let Some(ref dcache) = disk_kv_cache {
-                    let sys_slice = &eval_tokens[..split_pos];
-                    let _ = dcache.save_prefix(
-                        &loaded.model_name,
-                        session.n_ctx,
-                        &kv_quant_label,
-                        sys_slice,
-                        |p| session.ctx.save_seq_state_file(p, sys_slice),
-                    );
-                }
-                if let Err(e) = decode_range(session, &eval_tokens[split_pos..]) {
+            if split_pos > cursor {
+                if let Err(e) = decode_range(session, &eval_tokens[cursor..split_pos]) {
                     prefill_err = Some(e);
+                } else {
+                    cursor = split_pos;
+                    if let Some(ref dcache) = disk_kv_cache {
+                        let sys_slice = &eval_tokens[..split_pos];
+                        let _ = dcache.save_prefix(
+                            &loaded.model_name,
+                            session.n_ctx,
+                            &kv_quant_label,
+                            sys_slice,
+                            |p| session.ctx.save_seq_state_file(p, sys_slice),
+                        );
+                    }
                 }
             }
-        } else if let Err(e) = decode_range(session, &eval_tokens[reused_len..]) {
-            prefill_err = Some(e);
+        }
+        if prefill_err.is_none() {
+            if let Some(turn_pos) = turn_prefix_split {
+                if turn_pos > cursor {
+                    if let Err(e) = decode_range(session, &eval_tokens[cursor..turn_pos]) {
+                        prefill_err = Some(e);
+                    } else {
+                        cursor = turn_pos;
+                        let turn_slice = &eval_tokens[..turn_pos];
+                        if let Some(ref dcache) = disk_kv_cache {
+                            let _ = dcache.save_prefix(
+                                &loaded.model_name,
+                                session.n_ctx,
+                                &kv_quant_label,
+                                turn_slice,
+                                |p| session.ctx.save_seq_state_file(p, turn_slice),
+                            );
+                        }
+                        if exact_disk_prefix_only {
+                            if let Ok(bytes) = session.ctx.save_state_to_memory() {
+                                if session.checkpoints.len() >= 4 {
+                                    session.checkpoints.remove(0);
+                                }
+                                session.checkpoints.push(StateCheckpoint {
+                                    tokens: turn_slice.to_vec(),
+                                    state_bytes: Arc::new(bytes),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if prefill_err.is_none() && cursor < eval_tokens.len() {
+            if let Err(e) = decode_range(session, &eval_tokens[cursor..]) {
+                prefill_err = Some(e);
+            }
         }
     }
 
-    // Persist full prompt prefix to disk KV cache for instant multi-turn recovery across restarts
-    if prefill_err.is_none() && tokens_to_decode >= MIN_DISK_KV_TOKENS {
+    // Persist full prompt prefix to disk KV cache only if no clean turn-end checkpoint was
+    // already saved just before the trailing generation-prompt suffix.
+    if prefill_err.is_none()
+        && turn_prefix_split.is_none()
+        && tokens_to_decode >= MIN_DISK_KV_TOKENS
+    {
         if let Some(ref dcache) = disk_kv_cache {
             let session = loaded.cached_session.as_ref().unwrap();
             let _ = dcache.save_prefix(

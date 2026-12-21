@@ -158,6 +158,8 @@ impl ChatStreamFilter {
             "<|message_model|>",
             "<|content_text|>",
             "<|end_message|>",
+            "<|eot|>",
+            "<|eom|>",
             "<SPECIAL_12>",
             "<SPECIAL_11>",
             "</s>",
@@ -194,13 +196,28 @@ impl ChatStreamFilter {
             "[TOOL_CALLS]",
             "call:",
             "to=functions.",
+            "to=self<|message|>",
+            "to=commentary<|message|>",
+            "to=user<|message|>",
             "to=user\n",
+            "<|start|>assistant to=self<|message|>",
+            "<|start|>assistant to=commentary<|message|>",
+            "<|start|>assistant to=user<|message|>",
             "<|start|>assistant",
         ];
         for p in PROTOCOL_PREFIXES {
             if p.starts_with(trimmed) {
                 return true;
             }
+        }
+        // Hold back Muse/Harmony recipient headers (`to=<name><|message|>` / `<|start|>assistant to=<name><|message|>`)
+        // until `<|message|>` or newline arrives so long tool names aren't leaked prematurely.
+        if trimmed.len() < 96
+            && !trimmed.contains("<|message|>")
+            && !trimmed.contains('\n')
+            && (trimmed.starts_with("to=") || trimmed.starts_with("<|start|>assistant to="))
+        {
+            return true;
         }
         // Hold back short potential protocol prefixes (`<...`, `[...`, `` `... ``, `to=...`)
         if trimmed.len() < 28
@@ -256,6 +273,8 @@ impl ChatStreamFilter {
             "<|im_end|>",
             "<|end_of_text|>",
             "<end_of_turn>",
+            "<|eot|>",
+            "<|eom|>",
             "<SPECIAL_12>",
             "</s>",
         ];
@@ -279,6 +298,10 @@ impl ChatStreamFilter {
 
                 // 1. Strip any completed leading thought blocks; hold back while inside an unclosed thought block.
                 let thought_pairs = [
+                    ("<|start|>assistant to=self<|message|>", "<|eom|>"),
+                    ("to=self<|message|>", "<|eom|>"),
+                    ("<|start|>assistant to=commentary<|message|>", "<|eom|>"),
+                    ("to=commentary<|message|>", "<|eom|>"),
                     ("<|channel>thought", "<channel|>"),
                     ("<|channel|>thought", "<|end|>"),
                     ("<|channel|>analysis", "<|end|>"),
@@ -349,9 +372,16 @@ impl ChatStreamFilter {
                             || trimmed.contains("\"arguments\"")))
                     || (trimmed.starts_with('[') && trimmed.contains("\"name\""))
                     || trimmed.starts_with("call:")
-                    || (trimmed.starts_with("to=") && !trimmed.starts_with("to=user"))
+                    || (trimmed.starts_with("to=")
+                        && !trimmed.starts_with("to=user")
+                        && !trimmed.starts_with("to=self")
+                        && !trimmed.starts_with("to=commentary")
+                        && (trimmed.contains("<|message|>") || trimmed.contains('\n')))
                     || (trimmed.starts_with("<|start|>assistant to=")
-                        && !trimmed.starts_with("<|start|>assistant to=user"))
+                        && !trimmed.starts_with("<|start|>assistant to=user")
+                        && !trimmed.starts_with("<|start|>assistant to=self")
+                        && !trimmed.starts_with("<|start|>assistant to=commentary")
+                        && (trimmed.contains("<|message|>") || trimmed.contains('\n')))
                 {
                     self.state = StreamFilterState::SuppressToolCall;
                     self.buffer.clear();
@@ -1109,6 +1139,43 @@ mod tests {
         assert_eq!(f2.push("INK]reasoning"), None);
         assert_eq!(f2.push("[/THINK][TOOL_"), None);
         assert_eq!(f2.push("CALLS]ls[ARGS]{}"), None);
+        assert_eq!(f2.finish(), None);
+    }
+
+    #[test]
+    fn test_chat_stream_filter_muse_glimmer_channels() {
+        // Private `to=self<|message|>...<|eom|>` reasoning followed by `to=user<|message|>...<|eot|>`
+        let mut f1 = ChatStreamFilter::new();
+        let mut out = String::new();
+        for piece in [
+            " to=self",
+            "<|message|>",
+            "Checking stations...",
+            "<|eom|>",
+            "<|start|>assistant to=user",
+            "<|message|>",
+            "Coldest: LB Zentrale (1.7 C)",
+            "<|eot|>",
+        ] {
+            if let Some(s) = f1.push(piece) {
+                out.push_str(&s);
+            }
+        }
+        if let Some(s) = f1.finish() {
+            out.push_str(&s);
+        }
+        assert_eq!(out, "Coldest: LB Zentrale (1.7 C)");
+
+        // Tool call `to=get_stations_summary<|message|><atem:function_calls>...` must not leak
+        let mut f2 = ChatStreamFilter::new();
+        for piece in [
+            " to=self<|message|>Plan<|eom|>",
+            "<|start|>assistant to=get_stations_summary",
+            "<|message|><atem:function_calls>\n<atem:invoke name=\"get_stations_summary\">",
+            "</atem:invoke></atem:function_calls><|eot|>",
+        ] {
+            assert_eq!(f2.push(piece), None);
+        }
         assert_eq!(f2.finish(), None);
     }
 

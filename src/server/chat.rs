@@ -59,6 +59,15 @@ pub fn format_chat_prompt(
         return format_inkling2_chat_prompt(messages, tools, l.contains("__hypura_no_think__"));
     }
 
+    let is_muse = l.contains("muse-glimmer")
+        || l.contains("muse_glimmer")
+        || l.contains("muse-spark")
+        || l.contains("muse_spark")
+        || l.contains("<atem:function_calls>");
+    if is_muse {
+        return format_muse_glimmer_chat_prompt(messages, tools, &l);
+    }
+
     let is_qwen = l.contains("qwen");
     if is_qwen {
         return format_qwen_chat_prompt(messages, tools, &l);
@@ -1114,6 +1123,286 @@ fn format_gemma4_tool_declaration(tool: &serde_json::Value) -> String {
 /// Specialized prompt formatting for Inkling 2 / Inkling 2 Mini matching its
 /// GGUF Jinja template (`<|message_system|>`, `<|message_user|>`, `<|message_model|>`,
 /// `<|message_tool|>`, `<|content_text|>`, `<|content_invoke_tool_json|>`, `<|end_message|>`).
+fn muse_esc(value: &str) -> String {
+    value
+        .replace("<|", "< |")
+        .replace("<image>", "< image>")
+        .replace("<video>", "< video>")
+}
+
+fn muse_esc_header(value: &str) -> String {
+    muse_esc(value).replace('\r', " ").replace('\n', " ")
+}
+
+fn muse_esc_attr(value: &str) -> String {
+    muse_esc_header(value)
+        .replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn muse_unescape_attr(value: &str) -> String {
+    value
+        .replace("&gt;", ">")
+        .replace("&lt;", "<")
+        .replace("&#39;", "'")
+        .replace("&quot;", "\"")
+        .replace("&amp;", "&")
+}
+
+fn render_muse_atem_call(tc: &ToolCall) -> String {
+    let mut out = format!(
+        "<atem:function_calls>\n<atem:invoke name=\"{}\">\n",
+        muse_esc_attr(&tc.function.name)
+    );
+    if let Some(obj) = tc.function.arguments.as_object() {
+        for (k, v) in obj {
+            out.push_str(&format!("<atem:parameter name=\"{}\">", muse_esc_attr(k)));
+            match v {
+                serde_json::Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+                serde_json::Value::Null => out.push_str("null"),
+                serde_json::Value::String(s) => out.push_str(&muse_esc(s)),
+                other => out.push_str(&muse_esc(&other.to_string())),
+            }
+            out.push_str("</atem:parameter>\n");
+        }
+    }
+    out.push_str("</atem:invoke>\n</atem:function_calls>");
+    out
+}
+
+/// Format chat messages for Meta Muse Glimmer 1.5 / Muse Spark Open (`muse-glimmer` / `muse-spark`).
+/// Mirrors the exact `<|start|>...<|message|>...<|eot|>` / `<|eom|>` + ATEM `<atem:function_calls>`
+/// contract embedded in `muse-glimmer-1.5` GGUF metadata, while omitting dynamic `Current date:`
+/// for deterministic Disk KV prefix caching.
+fn format_muse_glimmer_chat_prompt(
+    messages: &[ChatMessage],
+    tools: Option<&serde_json::Value>,
+    hint_lower: &str,
+) -> String {
+    let mut prompt = String::new();
+
+    let (first_sys, rest): (Option<String>, &[ChatMessage]) =
+        if let Some(first) = messages.first() {
+            if first.role == "system" || first.role == "developer" {
+                let instr = muse_esc(&first.content)
+                    .replace("Reasoning effort", "Reasoning strength")
+                    .replace("Reasoning Effort", "Reasoning Strength")
+                    .replace("reasoning effort", "reasoning strength")
+                    .replace("REASONING EFFORT", "REASONING STRENGTH");
+                (Some(instr), &messages[1..])
+            } else {
+                (None, messages)
+            }
+        } else {
+            (None, messages)
+        };
+
+    let mut sys_parts: Vec<String> = vec![
+        "You are an open source large language model trained by Meta Superintelligence Labs".to_string(),
+        "Knowledge cutoff: 2026-02-28.".to_string(),
+    ];
+
+    if let Some(ref instr) = first_sys {
+        if !instr.is_empty() {
+            sys_parts.push(instr.clone());
+        }
+    }
+
+    let tool_arr = tools.and_then(|t| t.as_array()).filter(|a| !a.is_empty());
+    let mut first_tool_name: Option<String> = None;
+
+    if let Some(arr) = tool_arr {
+        let mut td = String::new();
+        td.push_str("In this environment you have access to a set of tools you can use to answer the user's question.\n\n");
+        td.push_str("You can invoke a function by writing a \"<atem:function_calls>\" block like the following:\n");
+        td.push_str("<atem:function_calls>\n<atem:invoke name=\"$FUNCTION_NAME\">\n<atem:parameter name=\"$PARAMETER_NAME\">$PARAMETER_VALUE</atem:parameter>\n...\n</atem:invoke>\n</atem:function_calls>\n\n");
+        td.push_str("String and scalar parameters should be specified as is, while lists and objects should use JSON format. Note that spaces for string values are not stripped. The output is not expected to be valid XML and is parsed with regular expressions.\n");
+        td.push_str("Here are the functions available in JSONSchema format:\n");
+        td.push_str("// Tool metadata\n{\"name\": \"\", \"description\": \"\"}\n// Function schemas");
+
+        for tool in arr {
+            let fn_obj = tool.get("function").unwrap_or(tool);
+            let name = fn_obj.get("name").and_then(|n| n.as_str()).unwrap_or("");
+            if name.is_empty() {
+                continue;
+            }
+            if first_tool_name.is_none() {
+                first_tool_name = Some(name.to_string());
+            }
+            let desc = fn_obj.get("description").and_then(|d| d.as_str()).unwrap_or("");
+            let params_json = match fn_obj.get("parameters") {
+                Some(serde_json::Value::Object(map)) if map.is_empty() => {
+                    "{\"type\": \"object\", \"properties\": {}, \"additionalProperties\": false}".to_string()
+                }
+                Some(serde_json::Value::Object(map)) if !map.contains_key("additionalProperties") => {
+                    let mut m = map.clone();
+                    m.insert("additionalProperties".to_string(), serde_json::Value::Bool(false));
+                    serde_json::Value::Object(m).to_string()
+                }
+                Some(v) => v.to_string(),
+                None => "{\"type\": \"object\", \"properties\": {}, \"additionalProperties\": false}".to_string(),
+            };
+            let name_json = serde_json::to_string(name).unwrap_or_else(|_| format!("\"{}\"", name));
+            let desc_json = serde_json::to_string(desc).unwrap_or_else(|_| "\"\"".to_string());
+            td.push_str(&format!(
+                "\n{{\"name\": {}, \"description\": {}, \"parameters\": {}}}",
+                muse_esc(&name_json),
+                muse_esc(&desc_json),
+                muse_esc(&params_json)
+            ));
+        }
+
+        td.push_str("\n\nHere are examples of how to call functions in the tool set. To make parallel tool calls, emit each call as its own message (one tool call per message) in consecutive messages, as shown below:\n");
+        td.push_str("(If the tool namespace is not specified, invoke the function directly as `example_function_name_1` rather than `example_tool_name_1.example_function_name_1`)\n\n");
+        td.push_str("to=example_tool_name_1.example_function_name_1\n\n");
+        td.push_str("<atem:function_calls>\n<atem:invoke name=\"example_tool_name_1.example_function_name_1\">\n<atem:parameter name=\"example_parameter_1\">value_1</atem:parameter>\n</atem:invoke>\n</atem:function_calls>\n\n");
+        td.push_str("to=example_tool_name_2.example_function_name_2\n\n");
+        td.push_str("<atem:function_calls>\n<atem:invoke name=\"example_tool_name_2.example_function_name_2\">\n<atem:parameter name=\"example_parameter_2\">This is the value for the second parameter\nthat can span\n\"multiple\" lines\n</atem:parameter>\n<atem:parameter name=\"example_parameter_3\">value_3</atem:parameter>\n</atem:invoke>\n</atem:function_calls>\n\n");
+        td.push_str("Tool Use Constraints:\nYou can only invoke one tool call in a single message. To invoke multiple tools in parallel, emit them across separate messages in the same assistant turn, one per message.");
+        sys_parts.push(td);
+    }
+
+    let has_reasoning_strength = first_sys
+        .as_deref()
+        .map(|s| s.to_lowercase().contains("reasoning strength:"))
+        .unwrap_or(false);
+    if !has_reasoning_strength {
+        // Default to 32 (medium) on local Apple Silicon for crisp speed + tool accuracy;
+        // honor explicit low/high/xhigh/no-think hints when supplied.
+        let strength = if hint_lower.contains("__hypura_no_think__")
+            || hint_lower.contains("__hypura_effort_low__")
+        {
+            8
+        } else if hint_lower.contains("__hypura_effort_xhigh__") {
+            512
+        } else if hint_lower.contains("__hypura_effort_high__") {
+            256
+        } else {
+            32
+        };
+        sys_parts.push(format!("Reasoning strength: {}.", strength));
+    }
+
+    // Valid recipients block
+    let mut rec = String::from(
+        "Use the appropriate recipient for each message:\n\n\
+         - \"self\": private reasoning and tool planning.\n\
+         - \"commentary\": user-visible intermediate updates while the assistant will continue working, including messages sent to the user before or between tool calls.\n",
+    );
+    let mut valid_list: Vec<String> = vec!["\"self\"".into(), "\"commentary\"".into()];
+    if let Some(ref fname) = first_tool_name {
+        valid_list.push(format!("\"[func_name] (e.g., {})\"", muse_esc_header(fname)));
+        rec.push_str("- \"tool\" or \"[tool name]\": the name of the tool to call.\n");
+    }
+    valid_list.push("\"user\"".into());
+    rec.push_str("- \"user\": messages that end the assistant turn, such as a completed response or clarification question that waits for the user's reply; do not use for pre-tool updates or partial responses.\n\n");
+    rec.push_str(&format!("# Valid recipients: {}.", valid_list.join(", ")));
+    sys_parts.push(rec);
+
+    prompt.push_str("<|start|>system<|message|>");
+    prompt.push_str(&sys_parts.join("\n\n"));
+    prompt.push_str("<|eot|>");
+
+    // Build tool_call_id -> tool_name lookup for tool result messages
+    let mut id_to_name: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for m in messages {
+        if let Some(ref tcs) = m.tool_calls {
+            for tc in tcs {
+                if let Some(ref id) = tc.id {
+                    id_to_name.insert(id.clone(), tc.function.name.clone());
+                }
+            }
+        }
+    }
+
+    for (idx, msg) in rest.iter().enumerate() {
+        let same_next_role = rest
+            .get(idx + 1)
+            .map(|next| next.role == msg.role)
+            .unwrap_or(false);
+        let end_token = if same_next_role { "<|eom|>" } else { "<|eot|>" };
+
+        match msg.role.as_str() {
+            "system" | "developer" => {
+                prompt.push_str(&format!(
+                    "<|start|>{}<|message|>{}<|eot|>",
+                    msg.role,
+                    muse_esc(&msg.content)
+                ));
+            }
+            "user" => {
+                prompt.push_str(&format!(
+                    "<|start|>user<|message|>{}<|eot|>",
+                    muse_esc(&msg.content)
+                ));
+            }
+            "tool" => {
+                let tname = msg
+                    .tool_name
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        msg.tool_call_id
+                            .as_deref()
+                            .and_then(|id| id_to_name.get(id).map(|s| s.as_str()))
+                    })
+                    .or_else(|| msg.tool_call_id.as_deref().filter(|s| !s.is_empty()))
+                    .unwrap_or("tool");
+                prompt.push_str(&format!(
+                    "<|start|>tool {}<|message|><tool_output name=\"{}\">\n{}\n</tool_output><|eot|>",
+                    muse_esc_header(tname),
+                    muse_esc_attr(tname),
+                    muse_esc(&msg.content)
+                ));
+            }
+            "assistant" => {
+                let body = muse_esc(&msg.content);
+                if let Some(ref tcs) = msg.tool_calls {
+                    if !tcs.is_empty() {
+                        if !body.trim().is_empty() {
+                            prompt.push_str(&format!(
+                                "<|start|>assistant to=commentary<|message|>{}<|eom|>",
+                                body
+                            ));
+                        }
+                        for (tc_idx, tc) in tcs.iter().enumerate() {
+                            let tc_end = if tc_idx + 1 == tcs.len() {
+                                end_token
+                            } else {
+                                "<|eom|>"
+                            };
+                            prompt.push_str(&format!(
+                                "<|start|>assistant to={}<|message|>{}{}",
+                                muse_esc_header(&tc.function.name),
+                                render_muse_atem_call(tc),
+                                tc_end
+                            ));
+                        }
+                        continue;
+                    }
+                }
+                prompt.push_str(&format!(
+                    "<|start|>assistant to=user<|message|>{}<|eot|>",
+                    body
+                ));
+            }
+            other => {
+                prompt.push_str(&format!(
+                    "<|start|>{}<|message|>{}<|eot|>",
+                    muse_esc_header(other),
+                    muse_esc(&msg.content)
+                ));
+            }
+        }
+    }
+
+    prompt.push_str("<|start|>assistant");
+    prompt
+}
+
 fn format_inkling2_chat_prompt(
     messages: &[ChatMessage],
     tools: Option<&serde_json::Value>,
@@ -2000,6 +2289,136 @@ pub fn parse_tool_calls(raw_output: &str) -> (String, Option<Vec<ToolCall>>) {
         }
     }
 
+    // 2.5. Try parsing Meta Muse Glimmer / ATEM XML syntax:
+    // <atem:function_calls>
+    // <atem:invoke name="func_name">
+    // <atem:parameter name="param">value</atem:parameter>
+    // </atem:invoke>
+    // </atem:function_calls>
+    while let Some(invoke_idx) = cleaned_text.find("<atem:invoke") {
+        let after_invoke = &cleaned_text[invoke_idx + "<atem:invoke".len()..];
+        let Some(tag_end) = after_invoke.find('>') else {
+            break;
+        };
+        let open_attrs = &after_invoke[..tag_end];
+        let func_name = open_attrs
+            .find("name=\"")
+            .and_then(|pos| {
+                let rest = &open_attrs[pos + "name=\"".len()..];
+                rest.find('"').map(|q| muse_unescape_attr(&rest[..q]))
+            })
+            .or_else(|| {
+                open_attrs.find("name='").and_then(|pos| {
+                    let rest = &open_attrs[pos + "name='".len()..];
+                    rest.find('\'').map(|q| muse_unescape_attr(&rest[..q]))
+                })
+            })
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+
+        let remainder = &after_invoke[tag_end + 1..];
+        let (body_end, close_len) = match remainder.find("</atem:invoke>") {
+            Some(idx) => (idx, "</atem:invoke>".len()),
+            None => (remainder.len(), 0),
+        };
+        let invoke_body = &remainder[..body_end];
+
+        let mut arguments = serde_json::Map::new();
+        let mut p_search = invoke_body;
+        while let Some(p_start) = p_search.find("<atem:parameter") {
+            let after_p = &p_search[p_start + "<atem:parameter".len()..];
+            let Some(p_tag_end) = after_p.find('>') else {
+                break;
+            };
+            let p_attrs = &after_p[..p_tag_end];
+            let p_name = p_attrs
+                .find("name=\"")
+                .and_then(|pos| {
+                    let rest = &p_attrs[pos + "name=\"".len()..];
+                    rest.find('"').map(|q| muse_unescape_attr(&rest[..q]))
+                })
+                .or_else(|| {
+                    p_attrs.find("name='").and_then(|pos| {
+                        let rest = &p_attrs[pos + "name='".len()..];
+                        rest.find('\'').map(|q| muse_unescape_attr(&rest[..q]))
+                    })
+                })
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+
+            let p_val_after = &after_p[p_tag_end + 1..];
+            let Some(p_val_end) = p_val_after.find("</atem:parameter>") else {
+                break;
+            };
+            let p_val_raw = &p_val_after[..p_val_end];
+            let p_val_trimmed = p_val_raw.trim();
+
+            if !p_name.is_empty() {
+                if p_val_trimmed == "true" {
+                    arguments.insert(p_name, serde_json::Value::Bool(true));
+                } else if p_val_trimmed == "false" {
+                    arguments.insert(p_name, serde_json::Value::Bool(false));
+                } else if p_val_trimmed == "null" {
+                    arguments.insert(p_name, serde_json::Value::Null);
+                } else if (p_val_trimmed.starts_with('{') || p_val_trimmed.starts_with('['))
+                    && serde_json::from_str::<serde_json::Value>(p_val_trimmed).is_ok()
+                {
+                    if let Ok(jv) = serde_json::from_str::<serde_json::Value>(p_val_trimmed) {
+                        arguments.insert(p_name, jv);
+                    }
+                } else if let Ok(num) = serde_json::from_str::<serde_json::Number>(p_val_trimmed) {
+                    // Only parse as number when raw string has no leading/trailing spaces
+                    // (ATEM preserves string spaces verbatim).
+                    if p_val_raw == p_val_trimmed {
+                        arguments.insert(p_name, serde_json::Value::Number(num));
+                    } else {
+                        arguments.insert(p_name, serde_json::Value::String(p_val_raw.to_string()));
+                    }
+                } else {
+                    arguments.insert(p_name, serde_json::Value::String(p_val_raw.to_string()));
+                }
+            }
+            p_search = &p_val_after[p_val_end + "</atem:parameter>".len()..];
+        }
+
+        if !func_name.is_empty() {
+            tool_calls.push(ToolCall {
+                id: Some(generate_tool_call_id()),
+                call_type: Some("function".into()),
+                function: FunctionCall {
+                    name: func_name,
+                    arguments: serde_json::Value::Object(arguments),
+                },
+            });
+        }
+
+        let full_start = if let Some(fc_open) = cleaned_text[..invoke_idx].rfind("<atem:function_calls>") {
+            let between = &cleaned_text[fc_open + "<atem:function_calls>".len()..invoke_idx];
+            if between.trim().is_empty() {
+                fc_open
+            } else {
+                invoke_idx
+            }
+        } else {
+            invoke_idx
+        };
+        let end_offset = (invoke_idx + "<atem:invoke".len() + tag_end + 1 + body_end + close_len)
+            .min(cleaned_text.len());
+        let full_end = if let Some(fc_close) = cleaned_text[end_offset..].find("</atem:function_calls>") {
+            let between = &cleaned_text[end_offset..end_offset + fc_close];
+            if between.trim().is_empty() {
+                end_offset + fc_close + "</atem:function_calls>".len()
+            } else {
+                end_offset
+            }
+        } else {
+            end_offset
+        };
+        cleaned_text.replace_range(full_start..full_end.min(cleaned_text.len()), "");
+    }
+
     // 3. Try parsing Qwen 3.5 / 3.8 & Nemotron-3 XML syntax:
     // <tool_call>
     // <function=name>
@@ -2678,12 +3097,12 @@ fn strip_channel_tags(text: &str) -> String {
     let mut result = text.to_string();
 
     let channel_patterns = [
-        ("to=self<|message|>", "<|eom|>"),
-        ("to=self<|message|>", "<|eot|>"),
-        ("to=self<|message|>", "<|start|>"),
         ("<|start|>assistant to=self<|message|>", "<|eom|>"),
         ("<|start|>assistant to=self<|message|>", "<|eot|>"),
         ("<|start|>assistant to=self<|message|>", "<|start|>"),
+        ("to=self<|message|>", "<|eom|>"),
+        ("to=self<|message|>", "<|eot|>"),
+        ("to=self<|message|>", "<|start|>"),
         ("<|channel>thought\n", "<channel|>"),
         ("<|channel>thought", "<channel|>"),
         ("<|channel|>thought\n", "<|end|>"),
@@ -2716,18 +3135,38 @@ fn strip_channel_tags(text: &str) -> String {
         }
     }
 
-    // Strip remaining to=<recipient><|message|> or to=<recipient>\n headers
-    while let Some(to_idx) = result.find("to=") {
+    // Strip remaining Muse/Harmony `to=<recipient><|message|>` or leading `to=<recipient>\n` headers
+    // without touching normal prose/HTML attributes like `auto="1"`.
+    let mut to_search = 0;
+    while let Some(rel_idx) = result[to_search..].find("to=") {
+        let to_idx = to_search + rel_idx;
+        let at_boundary = to_idx == 0
+            || result[..to_idx]
+                .chars()
+                .next_back()
+                .map(|c| c.is_whitespace() || c == '>')
+                .unwrap_or(false);
         let after_to = &result[to_idx..];
-        if let Some(msg_idx) = after_to.find("<|message|>") {
-            let full_end = to_idx + msg_idx + "<|message|>".len();
-            result.replace_range(to_idx..full_end, "");
-        } else if let Some(nl_idx) = after_to.find('\n') {
-            let full_end = to_idx + nl_idx + 1;
-            result.replace_range(to_idx..full_end, "");
-        } else {
-            result.replace_range(to_idx..result.len(), "");
+        if at_boundary {
+            if let Some(msg_idx) = after_to.find("<|message|>") {
+                // Only treat as a Muse/Harmony header if the recipient before `<|message|>` has no newlines
+                if !after_to[..msg_idx].contains('\n') && msg_idx <= 96 {
+                    let full_end = to_idx + msg_idx + "<|message|>".len();
+                    result.replace_range(to_idx..full_end, "");
+                    to_search = to_idx;
+                    continue;
+                }
+            } else if to_idx == 0 {
+                if let Some(nl_idx) = after_to.find('\n') {
+                    if nl_idx <= 64 {
+                        let full_end = to_idx + nl_idx + 1;
+                        result.replace_range(to_idx..full_end, "");
+                        continue;
+                    }
+                }
+            }
         }
+        to_search = to_idx + "to=".len();
     }
 
     // Clean stray tokens
@@ -2756,6 +3195,7 @@ fn strip_channel_tags(text: &str) -> String {
         "<|header_start|>",
         "<|header_end|>",
         "<|eot|>",
+        "<|eom|>",
         "<|im_start|>assistant",
         "<|im_start|>",
         "<|im_end|>",
@@ -3335,5 +3775,87 @@ mod tests {
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].function.name, "ping");
         assert!(text.contains("{\"detail\":1}"));
+    }
+
+    #[test]
+    fn test_format_and_parse_muse_glimmer_tools() {
+        let tools = serde_json::json!([
+            {
+                "type": "function",
+                "function": {
+                    "name": "get_stations_summary",
+                    "description": "Summarize stations",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "filter": { "type": "string" },
+                            "metrics": { "type": "array", "items": { "type": "string" } },
+                            "include_dlu_ids": { "type": "boolean" }
+                        },
+                        "required": ["filter"]
+                    }
+                }
+            }
+        ]);
+        let msgs = vec![
+            ChatMessage {
+                role: "system".into(),
+                content: "You are a telemetry agent.".into(),
+                ..Default::default()
+            },
+            ChatMessage {
+                role: "user".into(),
+                content: "Find the coldest online station.".into(),
+                ..Default::default()
+            },
+            ChatMessage {
+                role: "assistant".into(),
+                content: String::new(),
+                tool_calls: Some(vec![ToolCall {
+                    id: Some("call00042".into()),
+                    call_type: Some("function".into()),
+                    function: FunctionCall {
+                        name: "get_stations_summary".into(),
+                        arguments: serde_json::json!({
+                            "filter": "online",
+                            "metrics": ["count", "channel_stats"],
+                            "include_dlu_ids": true
+                        }),
+                    },
+                }]),
+                ..Default::default()
+            },
+            ChatMessage {
+                role: "tool".into(),
+                content: "{\"min\": 1.7, \"min_station\": \"LB Zentrale\"}".into(),
+                tool_call_id: Some("call00042".into()),
+                ..Default::default()
+            },
+        ];
+
+        let prompt = format_chat_prompt(&msgs, Some(&tools), Some("muse-glimmer-1.5-latest"));
+        assert!(prompt.starts_with("<|start|>system<|message|>You are an open source large language model"));
+        assert!(prompt.contains("<atem:function_calls>"));
+        assert!(prompt.contains("Reasoning strength: 32."));
+        assert!(prompt.contains("<|start|>assistant to=get_stations_summary<|message|><atem:function_calls>"));
+        assert!(prompt.contains("<|start|>tool get_stations_summary<|message|><tool_output name=\"get_stations_summary\">"));
+        assert!(prompt.ends_with("<|start|>assistant"));
+
+        // Parse ATEM tool call preceded by private to=self reasoning
+        let raw_call = " to=self<|message|>Need online station summary.<|eom|><|start|>assistant to=get_stations_summary<|message|><atem:function_calls>\n<atem:invoke name=\"get_stations_summary\">\n<atem:parameter name=\"filter\">online</atem:parameter>\n<atem:parameter name=\"metrics\">[\"count\", \"channel_stats\"]</atem:parameter>\n<atem:parameter name=\"include_dlu_ids\">true</atem:parameter>\n</atem:invoke>\n</atem:function_calls><|eot|>";
+        let (text, calls) = parse_tool_calls(raw_call);
+        assert!(text.is_empty(), "expected empty text, got: {:?}", text);
+        let calls = calls.expect("expected ATEM tool call");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].function.name, "get_stations_summary");
+        assert_eq!(calls[0].function.arguments["filter"], "online");
+        assert_eq!(calls[0].function.arguments["include_dlu_ids"], true);
+        assert_eq!(calls[0].function.arguments["metrics"][1], "channel_stats");
+
+        // Parse private to=self reasoning followed by final to=user answer
+        let raw_final = " to=self<|message|>Minimum is 1.7 C.<|eom|><|start|>assistant to=user<|message|>Coldest station: LB Zentrale (1.7 °C).<|eot|>";
+        let (text, calls) = parse_tool_calls(raw_final);
+        assert!(calls.is_none());
+        assert_eq!(text, "Coldest station: LB Zentrale (1.7 °C).");
     }
 }
