@@ -19,13 +19,13 @@ Real-world head-to-head comparison of **Qwen 4 35B-A3B** (oversized Hybrid Metal
 | **KV Cache VRAM (`swa_full=false`)** | `212.5 MiB` SWA *(down from `5,100 MiB`)* | `127.5 MiB` KV + `63.1 MiB` RS | `127.5 MiB` KV + `63.1 MiB` RS | `442.0 MiB` Full + `82.9 MiB` SWA |
 | **Metal Compute Buffer** | `~900 MiB` | `1,047.1 MiB` | `2,094.1 MiB` | `928.1 MiB` |
 | **Cold Prompt Tokens** | `36,989` tok | `34,884` tok | `34,896` tok | `42,671` tok |
-| **Cold Prefill Time** | **`95.8s`** | `633.9s` *(10m 34s)* | **`312.7s`** *(5m 13s — **2.03× faster**)* | *~470s est.* *(32,768/42,671 in `358.9s`)* |
-| **Cold Prefill Speed** | **`386.0 tok/s`** *(peak `1,405 tok/s`)* | `55.0 tok/s` avg | **`111.6 tok/s`** *(peak `127.3 tok/s`)* | **`91.3 tok/s`** *(peak `101.9 tok/s`)* |
-| **Disk KV Restore (Turn 2)** | **`~40–300 ms`** (`36,989/37,022`) | `667 ms` (`34,716/38,783`) | **`175 ms`** (`34,716/36,146`) | *Pending Turn 2* |
-| **Cached Follow-Up Prefill** | **`0.29s`** (`33` tok) / **`1.50s`** (`317` tok) | `56.0s` (`4,067` tok @ `72.6 tok/s`) | **`17.1s`** (`1,430` tok @ `83.8 tok/s`) | *Pending Turn 2* |
-| **Generation Speed** | **`38–55 tok/s`** | `7.3–13.2 tok/s` | **`10.6–19.1 tok/s`** *(new record!)* | *~13–17 tok/s est. (pending)* |
+| **Cold Prefill Time** | **`95.8s`** | `633.9s` *(10m 34s)* | **`312.7s`** *(5m 13s — **2.03× faster**)* | **`478.1s`** *(7m 58s)* |
+| **Cold Prefill Speed** | **`386.0 tok/s`** *(peak `1,405 tok/s`)* | `55.0 tok/s` avg | **`111.6 tok/s`** *(peak `127.3 tok/s`)* | **`89.3 tok/s`** *(peak `101.9 tok/s`)* |
+| **Disk KV Restore (Turn 2)** | **`~40–300 ms`** (`36,989/37,022`) | `667 ms` (`34,716/38,783`) | **`175 ms`** (`34,716/36,146`) | **`108 ms`** (`42,676/43,748` in-memory + `329 MiB` Disk KV) |
+| **Cached Follow-Up Prefill** | **`0.29s`** (`33` tok) / **`1.50s`** (`317` tok) | `56.0s` (`4,067` tok @ `72.6 tok/s`) | **`17.1s`** (`1,430` tok @ `83.8 tok/s`) | **`13.6s`** (`1,072` tok @ `78.8 tok/s`) |
+| **Generation Speed** | **`38–55 tok/s`** | `7.3–13.2 tok/s` | **`10.6–19.1 tok/s`** *(new record!)* | **`12.3–12.7 tok/s`** *(Turn 1 & Turn 2)* |
 | **Mac mini Fan Noise** | High (GPU pinned ~100%) | **Low / quiet** | **Low / quiet** | High (GPU pinned ~100%) |
-| **Native Tool-Call Support** | Native (`<|tool_call>`) | Native (Qwen XML `<function=...>`) | Native (Qwen XML `<function=...>`) | Needs Muse Spark Open / ATEM parser in `chat.rs` |
+| **Tool-Call Compliance** | Native (`<|tool_call>`) | Native (Qwen XML `<function=...>`) | Native (Qwen XML `<function=...>`) | Works via `<tool_call>` JSON *(native ATEM optional)* |
 
 ---
 
@@ -42,7 +42,7 @@ Real-world head-to-head comparison of **Qwen 4 35B-A3B** (oversized Hybrid Metal
 - **`Muse Glimmer 1.5 30B`** (39 SWA / 13 Full layers, `head_count_kv=2`): even at **`65,536` context**, total KV cache is only **`524.9 MiB`** (`442.0 MiB` Full + `82.9 MiB` SWA), allowing all **53/53 dense layers (`15.0 GB`)** to stay 100% resident on Metal GPU.
 
 ### 3. Active Parameters Beat Residency During Long Prefill (MoE+NVMe vs. Full-Metal Dense)
-- Surprisingly, **`Qwen 4 35B-A3B`** (33.6 GB, **3B active params**, streaming 15 layers from external USB-C NVMe) prefilled **faster (`111.6–127.3 tok/s`)** than **`Muse Glimmer 1.5 30B`** (15.0 GB, **30B active params**, 100% resident on Metal GPU, **`92.3–101.9 tok/s`**)!
+- Surprisingly, **`Qwen 4 35B-A3B`** (33.6 GB, **3B active params**, streaming 15 layers from external USB-C NVMe) prefilled **faster (`111.6 tok/s` avg, `127.3 tok/s` peak)** AND generated faster on Turn 2 (**`19.1 tok/s`**) than **`Muse Glimmer 1.5 30B`** (15.0 GB, **30B active params**, 100% resident on Metal GPU, **`89.3 tok/s` avg prefill** / **`12.3 tok/s` decode**)!
 - Why: dense 30B performs **~10× more FLOPs per prompt token** than 3B-active MoE on the exact same M4 Pro GPU. Even with NVMe streaming overhead amortized across `ubatch=2048`, sparse 3B compute finishes faster per token than dense 30B compute.
 
 ### 4. Thermal & Fan Behavior — Why Qwen 4 Stays Whisper-Quiet
