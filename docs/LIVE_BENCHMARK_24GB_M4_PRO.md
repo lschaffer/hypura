@@ -33,6 +33,27 @@ All three models were tested on the **exact same 22-tool multi-turn MCP prompt**
 
 ---
 
+## 1b. Test 2 — Autonomous Tool Discovery (Warm Disk KV After Server Restart)
+
+Prompt with **no tool name specified** (requiring reasoning to choose the right MCP tool from 22 tools, filter online stations, and identify the coldest station):
+> *"rufe die aktuellen temperaturdaten aller online stationen ab und zeige die Station mit der niedrigesten temperature"*
+
+Both runs started immediately after a **full Hypura server restart** (`ubatch=2048`), demonstrating persistent Disk KV prefix restoration (`~/.hypura/kv_cache/`):
+
+| Metric | **`gemma4-text:26b-a4b-it-qat`** | **`qwen4-35b-a3b-q4_k_m`** |
+| :--- | :---: | :---: |
+| **Disk KV Restore After Restart** | **`91 ms`** (`36,918 / 36,948` tok) | **`~240 ms`** (`34,716 / 34,748` tok) |
+| **Turn 1 Prefill (New Prompt)** | **`0.25s`** (`30` tok) | **`2.77s`** (`32` tok) |
+| **Autonomous Tool Strategy** | `getgroupid` → **`get_stations_summary`** (`986` tok) | `getgroupid` → **`get_all_devices`** (`5,141` tok CSV) → **`get_stations_summary`** |
+| **Turns Taken** | **3 turns** | 4 turns *(double-checked CSV + summary)* |
+| **Generation Speed** | **`37.5–38.3 tok/s`** | **`7.6–16.6 tok/s`** *(8.6 tok/s on 737-tok final turn)* |
+| **End-to-End Total (After Restart)** | **`34.4s`** *(cloud-like!)* | **`5m 02s` (`302s`)** *(includes ~60s avoidable Turn 4 re-prefill)* |
+| **Result Accuracy** | **`WSAgrar LB Zentrale` (ID 716), `1.7 °C`** | **`WSAgrar LB Zentrale` (ID 716), `1.8 °C`** *(+ ranked table & live `1.8`/`1.9 °C` reconciliation)* |
+
+> **Key Takeaway:** With a warm Disk KV prefix cache (`91 ms` restore across restart!), **Gemma 4 26B** completed a 3-turn, 38K-token, 22-tool autonomous reasoning chain in **`34.4 seconds`** by selecting the compact `get_stations_summary` tool immediately. **Qwen 4 35B-A3B** pulled the full 30-station CSV AND cross-checked with `get_stations_summary` for a richer ranked breakdown, while exposing a Disk KV multi-turn optimization (saving the turn-end checkpoint before `<|im_start|>assistant\n<think>\n` so Turn 4 avoids re-prefilling ~5K tokens).
+
+---
+
 ## 2. Key Engineering Takeaways
 
 ### 1. Doubling Hybrid `ubatch` (`1024` → `2048`) Doubled Oversized Qwen 4 Cold Prefill Speed
