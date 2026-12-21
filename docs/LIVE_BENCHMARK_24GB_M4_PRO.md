@@ -3,6 +3,7 @@
 Real-world head-to-head comparison of **Qwen 4 35B-A3B** (oversized Hybrid Metal+NVMe MoE), **Gemma 4 26B-A4B** (Full-Metal MoE+SWA), and **Muse Glimmer 1.5 30B** (Full-Metal Dense+SWA) running the **exact same 22-tool multi-turn MCP agentic prompt** (~35K–43K prompt tokens) on **Hypura v0.3.6** (`llama.cpp 80d05b1e6`).
 
 > **Hardware:** Apple Mac mini M4 Pro — 24 GB Unified Memory (273 GB/s, `19.07 GB` Metal `recommendedMaxWorkingSetSize`), models stored on external Realtek NVMe SSD (`/Volumes/RealtekData/models`), macOS arm64.
+> **Live Demo Video (Muse Glimmer 1.5 30B):** [🎥 Watch CumulusAI + Hypura Muse Glimmer 1.5 Demo (MP4)](https://thiescloud.com/thiesai/cumulusai/cumulusai_hypura_muse.mp4)
 > **Reproducible Runner:** See [`scripts/bench_live_compare.py`](../scripts/bench_live_compare.py).
 
 ---

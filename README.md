@@ -52,7 +52,7 @@
 | :--- | :--- | :---: | :--- | :---: | :---: | :--- |
 | **`lklimek/gemma4-text:26b-a4b-it-qat`** | 4B / 26B MoE | 13.4 GB | Full Metal (`swa_full=false`) | **372–1,405 tok/s** prefill / **36–55 tok/s** gen | `49152` (`q8_0`) | Fastest overall (`91 ms` Disk KV restore, `34.4s` 3-turn autonomous test) |
 | **`Qwen 4 35B-A3B` (`qwen4-35b-a3b-q4_k_m`)** | 3B / 56.4B MoE+PLE | 33.6 GB | Hybrid Metal+NVMe (~25L GPU / 15L NVMe) | **111.6–127.3 tok/s** prefill (`ubatch=2048`) / **10.6–19.1 tok/s** gen | `65536` (`q8_0`) | 13.1 GB lazy PLE (`0 GB` RAM), `175 ms` Disk KV reuse, **quiet Mac fan** |
-| **`Muse Glimmer 1.5 30B` (`muse-glimmer-1.5-latest`)** | 30B Dense + SWA | 15.0 GB | Full Metal (`swa_full=false`) | **89.3 tok/s** prefill / **12.4–12.7 tok/s** gen | `65536` (`q8_0`) | Native ATEM tool calling (`525 MiB` KV @ 64K, `102 ms` Disk KV restore) |
+| **`Muse Glimmer 1.5 30B` (`muse-glimmer-1.5-latest`)** | 30B Dense + SWA | 15.0 GB | Full Metal (`swa_full=false`) | **89.3 tok/s** prefill / **12.4–12.7 tok/s** gen | `65536` (`q8_0`) | Native ATEM tool calling (`525 MiB` KV @ 64K, `102 ms` Disk KV) — [🎥 Watch Live Demo](https://thiescloud.com/thiesai/cumulusai/cumulusai_hypura_muse.mp4) |
 | **`Devstral-Small-2-24B-Instruct-2512`** | 24B Dense | 14.3 GB | Full Metal + N-gram Spec | **33.1 tok/s** *(15.9 base)* | `16384`–`32768` (`q8_0`) | **2.08× coding speedup** (66% n-gram accept, 0 MB extra VRAM) |
 | **`Qwen 3.8 27B` (`qwen3.8:27b`)** | 27B Hybrid SSM | 15.7 GB | Full Metal | **14–17 tok/s** | `16384`–`32768` (`q8_0`) | Top dense coding quality; tiny hybrid KV cache |
 | **`Ministral 3 14B` / `Qwen 3 14B`** | 14B Dense | 8.5 GB | Full Metal + N-gram Spec | **25–45 tok/s** | `32768`–`65536` (`q8_0`) | Huge context headroom for large repos |
@@ -66,6 +66,7 @@
 
 Hypura has been verified in production multi-turn agentic & MCP workflows:
 
+* 📺 **[CumulusAI + Hypura: Muse Glimmer 1.5 30B Live Multi-Tool Telemetry Demo (MP4)](https://thiescloud.com/thiesai/cumulusai/cumulusai_hypura_muse.mp4)** — Live 64K-context autonomous tool calling (`102 ms` Disk KV restore) on a 24 GB Mac mini M4 Pro.
 * 📺 **[CumulusAI + Hypura: Gemma 4 26B Checks Datalogger Flash Space](https://youtu.be/6BRQYrkONqg)** — Live diagnostic check of remote meteorological station storage via cloud API.
 * 📺 **[CumulusAI + Hypura: Run an Oversized Qwen 3.8 27B on Mac mini M4 Pro](https://youtu.be/brzBlL2LutQ)** — Multi-station telemetry queries, temperature filtering, reasoning, and chart formatting on 24 GB Unified RAM.
 * 📺 **[Tealkit + Hypura: Cross-Platform Native Agent Workflow](https://youtu.be/i28xrFum3KM)** — Windows 11 client orchestrating multi-step agent actions over LAN to Hypura on Apple Silicon.
