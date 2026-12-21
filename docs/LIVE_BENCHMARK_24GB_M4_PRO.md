@@ -40,17 +40,17 @@ Prompt with **no tool name specified** (requiring reasoning to choose the right 
 
 Both runs started immediately after a **full Hypura server restart** (`ubatch=2048`), demonstrating persistent Disk KV prefix restoration (`~/.hypura/kv_cache/`):
 
-| Metric | **`gemma4-text:26b-a4b-it-qat`** | **`qwen4-35b-a3b-q4_k_m`** |
-| :--- | :---: | :---: |
-| **Disk KV Restore After Restart** | **`91 ms`** (`36,918 / 36,948` tok) | **`~240 ms`** (`34,716 / 34,748` tok) |
-| **Turn 1 Prefill (New Prompt)** | **`0.25s`** (`30` tok) | **`2.77s`** (`32` tok) |
-| **Autonomous Tool Strategy** | `getgroupid` → **`get_stations_summary`** (`986` tok) | `getgroupid` → **`get_all_devices`** (`5,141` tok CSV) → **`get_stations_summary`** |
-| **Turns Taken** | **3 turns** | 4 turns *(double-checked CSV + summary)* |
-| **Generation Speed** | **`37.5–38.3 tok/s`** | **`7.6–16.6 tok/s`** *(8.6 tok/s on 737-tok final turn)* |
-| **End-to-End Total (After Restart)** | **`34.4s`** *(cloud-like!)* | **`5m 02s` (`302s`)** *(includes ~60s avoidable Turn 4 re-prefill)* |
-| **Result Accuracy** | **`WSAgrar LB Zentrale` (ID 716), `1.7 °C`** | **`WSAgrar LB Zentrale` (ID 716), `1.8 °C`** *(+ ranked table & live `1.8`/`1.9 °C` reconciliation)* |
+| Metric | **`gemma4-text:26b-a4b-it-qat`** | **`qwen4-35b-a3b-q4_k_m`** | **`muse-glimmer-1.5-latest`** |
+| :--- | :---: | :---: | :---: |
+| **Disk KV Restore After Restart** | **`91 ms`** (`36,918 / 36,948` tok) | **`~240 ms`** (`34,716 / 34,748` tok) | **`102 ms`** (`42,490 / 42,531` tok) |
+| **Turn 1 Prefill (New Prompt)** | **`0.25s`** (`30` tok) | **`2.77s`** (`32` tok) | **`0.92s`** (`41` tok) |
+| **Autonomous Tool Strategy** | `getgroupid` → **`get_stations_summary`** (`986` tok) | `getgroupid` → **`get_all_devices`** (`5,141` tok CSV) → **`get_stations_summary`** | **`get_stations_summary`** directly (`1,195` tok, skipped `getgroupid`!) |
+| **Turns Taken** | 3 turns | 4 turns *(double-checked CSV + summary)* | **2 turns** *(most direct!)* |
+| **Generation Speed** | **`37.5–38.3 tok/s`** | `7.6–16.6 tok/s` *(8.6 tok/s final)* | **`12.4–12.7 tok/s`** *(66 + 263 tok)* |
+| **End-to-End Total (After Restart)** | **`34.4s`** *(cloud-like!)* | `5m 02s` (`302s`) *(~60s avoidable Turn 4 re-prefill)* | **`43.5s`** *(~33s without ChatML duplicate echo!)* |
+| **Result Accuracy** | **`WSAgrar LB Zentrale` (ID 716), `1.7 °C`** | **`WSAgrar LB Zentrale` (ID 716), `1.8 °C`** *(+ ranked table & `1.8`/`1.9 °C` note)* | **`WSAgrar LB Zentrale` (ID 716), `1.7 °C`** *(table + min/max/avg; echoed answer 2× under fallback ChatML)* |
 
-> **Key Takeaway:** With a warm Disk KV prefix cache (`91 ms` restore across restart!), **Gemma 4 26B** completed a 3-turn, 38K-token, 22-tool autonomous reasoning chain in **`34.4 seconds`** by selecting the compact `get_stations_summary` tool immediately. **Qwen 4 35B-A3B** pulled the full 30-station CSV AND cross-checked with `get_stations_summary` for a richer ranked breakdown, while exposing a Disk KV multi-turn optimization (saving the turn-end checkpoint before `<|im_start|>assistant\n<think>\n` so Turn 4 avoids re-prefilling ~5K tokens).
+> **Key Takeaway:** With a warm Disk KV prefix cache (`91–102 ms` restore across restart!), **Gemma 4 26B (`34.4s`)** and **Muse Glimmer 1.5 30B (`43.5s`)** both delivered cloud-like multi-turn autonomous tool execution 100% locally on 24 GB! Muse Glimmer actually chose the **most direct tool path (2 turns, skipping `getgroupid` and requesting `channels="dl16_type:3"` immediately)**, and only took 43.5s instead of ~33s because fallback ChatML caused it to echo its 131-token summary twice before EOS. **Qwen 4 35B-A3B** gave the deepest verification (pulling the full 30-station CSV + cross-checking summary) while exposing a multi-turn Disk KV checkpoint optimization (saving before `<|im_start|>assistant\n<think>\n` so Turn 4 avoids re-prefilling ~5K tokens).
 
 ---
 
