@@ -8,7 +8,7 @@ Storage-tier-aware LLM inference engine, HTTP server (OpenAI + Ollama APIs), CLI
 
 ## Architecture
 
-- **Cargo workspace:** root `hypura` crate (`v0.3.7`) + `hypura-sys` (C/C++ FFI bindings)
+- **Cargo workspace:** root `hypura` crate (`v0.3.8`) + `hypura-sys` (C/C++ FFI bindings)
 - **llama.cpp:** vendored submodule at `vendor/llama.cpp/` (`80d05b1e6` — native `qwen4`/`qwen4exp`, Metal BF16 & `TQ1_0`, `libmtmd` vision, NVFP4/MXFP4/TQ1/TQ2, Apple Accelerate AMX BLAS), built via CMake in `hypura-sys/build.rs`
 - **CLI binary:** `hypura` (embedded inside `Hypura.app/Contents/MacOS/hypura-bin`, symlinked to `~/.local/bin/hypura`)
 - **macOS Menu Bar App:** `mac-app/HypuraMenuApp.swift` (pure AppKit, `LSUIElement=true`) — Live Dashboard (`⌘D`), Settings (`⌘,`), Activity Log (`⌘L`), model profile manager, and server lifecycle controls
@@ -100,6 +100,7 @@ cargo build --release
 | `HYPURA_DISABLE_DISK_KV` | unset | Set to `1` to disable `~/.hypura/kv_cache/` persistent prefix caching |
 | `HYPURA_DISABLE_SPECULATIVE` | unset | Set to `1` to disable lossless prompt-lookup N-gram speculative decoding |
 | `HYPURA_SWA_FULL` | `0` (compact) | Set to `1` to force full-size SWA KV buffers instead of compact sliding-window KV (default saves ~5 GB VRAM on Gemma 4 26B) |
+| `HYPURA_THINKING_BUDGET` | `0` (effort-based) | Global thinking-token ceiling (`512`/`1024`/`2048`/`4096`), `0` for effort defaults (`low=1024`/`medium=2048`/`high=4096`), `-1` to force thinking off |
 
 ---
 

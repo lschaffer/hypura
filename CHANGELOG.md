@@ -4,6 +4,18 @@ All notable changes to the **Hypura** project are documented in this file.
 
 ---
 
+## [0.3.8] - 2026-12-22
+
+### 🧠 Active Thinking Budget Cap, Full Client Thinking-Off Support & Higher Default `max_tokens`
+* **Active Thinking Budget Cap** (`src/compute/inference.rs`, `src/compute/ffi.rs`, `src/server/routes.rs`):
+  * Automatically maps `reasoning_effort` to practical token ceilings (`minimal` → `512`, `low` → `1024`, `medium` → `2048`, `high` → `4096`) and supports explicit per-request budgets (`thinking_budget`, `max_thinking_tokens`, `reasoning_budget`, `thinking.budget_tokens`, `reasoning.max_tokens`) as well as the global `HYPURA_THINKING_BUDGET` ceiling (`-1` forces thinking off).
+  * When an unclosed thought block reaches its budget, Hypura injects the model's exact closing control sequence (`\n</think>\n\n` for Qwen/DeepSeek, `<channel|>\n` for Gemma 4, `<|eom|><|start|>assistant to=user<|message|>` for Muse Glimmer, Harmony `<|end|>...`, Mistral `[/THINK]`, Inkling2) directly into the KV cache and SSE stream so the model transitions immediately to its final answer or tool call.
+* **Complete Client Thinking-Off Detection** (`src/server/openai_types.rs`, `src/server/ollama_types.rs`): Honors `enable_thinking: false`, `chat_template_kwargs.enable_thinking`, `thinking: {type: "disabled"}`, `reasoning: {enabled: false | effort | max_tokens}`, `options.*`, and `extra_body.*` across both `/v1/chat/completions` and `/api/chat`, and logs the resolved `Reasoning config` on every request.
+* **macOS Settings UI — Thinking Budget Selector** (`mac-app/HypuraMenuApp.swift`): Added a **Thinking Budget** dropdown in Settings (`⌘,`) with `Auto (Effort-based)`, `Off (Disable Thinking)`, `512`, `1024`, `2048`, and `4096` presets wired to `HYPURA_THINKING_BUDGET`.
+* **Higher Default `max_tokens` (`512` → `8192`) & `max_completion_tokens` Alias** (`src/compute/ffi.rs`, `src/server/openai_types.rs`): Prevents reasoning models from being cut off mid-`<think>` when clients omit `max_tokens` or use OpenAI's `max_completion_tokens` field.
+
+---
+
 ## [0.3.7] - 2026-12-21
 
 ### ✨ Native Muse Glimmer 1.5 Support, Faster Multi-Turn Disk KV Reuse & Live Log Clear Fix

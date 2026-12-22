@@ -16,7 +16,7 @@ DIST_DIR="$ROOT_DIR/dist"
 ARCHIVE_PATH="$DIST_DIR/Hypura.xcarchive"
 PRODUCTS_APP_DIR="$ARCHIVE_PATH/Products/Applications"
 VERSION="$(grep '^version' "$ROOT_DIR/Cargo.toml" | head -n1 | cut -d '"' -f 2)"
-export BUILD_NUMBER="${BUILD_NUMBER:-8}"
+export BUILD_NUMBER="${BUILD_NUMBER:-9}"
 TIMESTAMP="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 
 echo "==> Building Hypura.app bundle..."
@@ -68,7 +68,7 @@ cat <<EOF > "$ARCHIVE_PATH/Info.plist"
         <key>CFBundleIdentifier</key>
         <string>com.hypura.app</string>
         <key>CFBundleShortVersionString</key>
-        <string>${VERSION:-0.2.7}</string>
+        <string>${VERSION:-0.3.8}</string>
         <key>CFBundleVersion</key>
         <string>${BUILD_NUMBER}</string>
         <key>SigningIdentity</key>
