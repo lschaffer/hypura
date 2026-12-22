@@ -377,7 +377,35 @@ async fn chat_handler(
         }
     };
 
-    let sampling = build_sampling(&req.options);
+    let mut sampling = build_sampling(&req.options);
+    let profile_effort = {
+        let manager = state.manager.lock().unwrap();
+        manager
+            .profile_for(&model_name)
+            .and_then(|p| p.reasoning_effort)
+    };
+    let effective_effort = req
+        .reasoning_effort
+        .clone()
+        .or(profile_effort)
+        .map(|s| s.to_ascii_lowercase());
+    let env_budget = env_thinking_budget();
+    let no_think_flag = req.think == Some(false)
+        || req.enable_thinking == Some(false)
+        || req.options.think == Some(false);
+    let effective_no_think = no_think_flag
+        || env_budget.map_or(false, |v| v < 0)
+        || matches!(
+            effective_effort.as_deref(),
+            Some("off") | Some("none") | Some("disabled") | Some("0")
+        );
+    let req_thinking_budget = req.thinking_budget.or(req.options.thinking_budget);
+    sampling.thinking_budget = resolve_thinking_budget(
+        effective_no_think,
+        req_thinking_budget,
+        effective_effort.as_deref(),
+        env_budget,
+    );
     let (token_tx, token_rx) = mpsc::unbounded_channel();
     let (result_tx, result_rx) = oneshot::channel::<GenerationResult>();
     let telemetry = state.telemetry.clone();
@@ -395,7 +423,21 @@ async fn chat_handler(
             return;
         }
         let tmpl = model.model.chat_template().unwrap_or_default();
-        let full_hint = format!("{} {} {} {}", arch, active_model_name, model_req_name, tmpl);
+        let no_think_hint = if effective_no_think {
+            " __hypura_no_think__"
+        } else {
+            ""
+        };
+        let effort_hint = match effective_effort.as_deref() {
+            Some("minimal") | Some("low") => " __hypura_effort_low__",
+            Some("medium") => " __hypura_effort_medium__",
+            Some("high") => " __hypura_effort_high__",
+            _ => "",
+        };
+        let full_hint = format!(
+            "{} {} {} {}{}{}",
+            arch, active_model_name, model_req_name, tmpl, no_think_hint, effort_hint
+        );
         let prompt = format_chat_prompt(&req_messages, req_tools.as_ref(), Some(&full_hint));
         if !is_streaming && prompt.len() > 12000 {
             let estimated_tokens = prompt.len() / 4;
@@ -454,6 +496,49 @@ async fn chat_handler(
 }
 
 // ── Helpers ──
+
+fn env_thinking_budget() -> Option<i32> {
+    std::env::var("HYPURA_THINKING_BUDGET")
+        .ok()
+        .and_then(|v| v.trim().parse::<i32>().ok())
+        .filter(|&v| v != 0)
+}
+
+/// Resolve the active thinking-token cap for a request.
+///
+/// Precedence:
+/// 1. `no_think == true` -> `None` (thinking disabled in prompt).
+/// 2. Explicit client `thinking_budget` (`> 0`) -> honored directly.
+/// 3. `reasoning_effort` defaults (`minimal` -> 512, `low` -> 1024, `medium` -> 2048, `high` -> 4096).
+/// 4. Global `HYPURA_THINKING_BUDGET` (`> 0`) acts as a ceiling on effort-derived budgets
+///    and as the default cap when no effort is specified.
+pub(crate) fn resolve_thinking_budget(
+    no_think: bool,
+    req_budget: Option<u32>,
+    effort: Option<&str>,
+    env_budget: Option<i32>,
+) -> Option<u32> {
+    if no_think {
+        return None;
+    }
+    if let Some(b) = req_budget.filter(|&b| b > 0) {
+        return Some(b);
+    }
+    let effort_cap = match effort.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("minimal") => Some(512),
+        Some("low") => Some(1024),
+        Some("medium") => Some(2048),
+        Some("high") => Some(4096),
+        _ => None,
+    };
+    let env_cap = env_budget.filter(|&v| v > 0).map(|v| v as u32);
+    match (effort_cap, env_cap) {
+        (Some(e), Some(g)) => Some(e.min(g)),
+        (Some(e), None) => Some(e),
+        (None, Some(g)) => Some(g),
+        (None, None) => None,
+    }
+}
 
 fn build_sampling(opts: &GenerateOptions) -> crate::compute::ffi::SamplingParams {
     let mut s = crate::compute::ffi::SamplingParams::default();
@@ -675,15 +760,30 @@ async fn v1_chat_completions_handler(
             .and_then(|p| p.reasoning_effort)
     };
     let effective_effort = req
-        .reasoning_effort
-        .clone()
+        .effective_reasoning_effort()
         .or(profile_effort)
         .map(|s| s.to_ascii_lowercase());
+    let env_budget = env_thinking_budget();
     let effective_no_think = no_think_flag
+        || env_budget.map_or(false, |v| v < 0)
         || matches!(
             effective_effort.as_deref(),
             Some("off") | Some("none") | Some("disabled") | Some("0")
         );
+    sampling.thinking_budget = resolve_thinking_budget(
+        effective_no_think,
+        req.requested_thinking_budget(),
+        effective_effort.as_deref(),
+        env_budget,
+    );
+    if effective_no_think || effective_effort.is_some() || sampling.thinking_budget.is_some() {
+        tracing::info!(
+            "Reasoning config: no_think={}, effort={:?}, thinking_budget={:?}",
+            effective_no_think,
+            effective_effort,
+            sampling.thinking_budget
+        );
+    }
     let media_marker = crate::compute::vision::VisionContext::default_marker();
     let mut internal_messages = Vec::with_capacity(req.messages.len());
     let mut raw_image_urls: Vec<String> = Vec::new();
@@ -770,7 +870,7 @@ async fn v1_chat_completions_handler(
             ""
         };
         let effort_hint = match effective_effort.as_deref() {
-            Some("low") => " __hypura_effort_low__",
+            Some("minimal") | Some("low") => " __hypura_effort_low__",
             Some("medium") => " __hypura_effort_medium__",
             Some("high") => " __hypura_effort_high__",
             _ => "",
@@ -1179,5 +1279,29 @@ async fn hypura_delete_profile_handler(
             Json(serde_json::json!({ "error": e.to_string() })),
         )
             .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_thinking_budget;
+
+    #[test]
+    fn test_resolve_thinking_budget_precedence() {
+        // Disabled thinking -> always None
+        assert_eq!(resolve_thinking_budget(true, Some(1024), Some("low"), Some(512)), None);
+        // Explicit client budget wins
+        assert_eq!(resolve_thinking_budget(false, Some(750), Some("high"), Some(2048)), Some(750));
+        // Effort-based defaults
+        assert_eq!(resolve_thinking_budget(false, None, Some("minimal"), None), Some(512));
+        assert_eq!(resolve_thinking_budget(false, None, Some("low"), None), Some(1024));
+        assert_eq!(resolve_thinking_budget(false, None, Some("medium"), None), Some(2048));
+        assert_eq!(resolve_thinking_budget(false, None, Some("high"), None), Some(4096));
+        // Global env cap acts as ceiling over effort-derived cap and as default when effort unset
+        assert_eq!(resolve_thinking_budget(false, None, Some("high"), Some(1500)), Some(1500));
+        assert_eq!(resolve_thinking_budget(false, None, Some("low"), Some(2048)), Some(1024));
+        assert_eq!(resolve_thinking_budget(false, None, None, Some(2048)), Some(2048));
+        // Neither effort nor env cap -> unlimited
+        assert_eq!(resolve_thinking_budget(false, None, None, None), None);
     }
 }

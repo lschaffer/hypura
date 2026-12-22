@@ -33,26 +33,169 @@ pub struct OpenAIChatCompletionRequest {
     #[serde(default)]
     pub think: Option<bool>,
     #[serde(default)]
+    pub enable_thinking: Option<bool>,
+    #[serde(default)]
+    pub chat_template_kwargs: Option<serde_json::Value>,
+    #[serde(default)]
+    pub thinking: Option<serde_json::Value>,
+    #[serde(default)]
+    pub reasoning: Option<serde_json::Value>,
+    #[serde(default)]
     pub reasoning_effort: Option<String>,
+    #[serde(default, alias = "max_thinking_tokens", alias = "reasoning_budget")]
+    pub thinking_budget: Option<u32>,
+    #[serde(default)]
+    pub extra_body: Option<serde_json::Value>,
+}
+
+fn is_effort_off(s: &str) -> bool {
+    matches!(
+        s.trim().to_ascii_lowercase().as_str(),
+        "none" | "off" | "false" | "disabled" | "0" | "0.0"
+    )
+}
+
+fn json_u32(val: &serde_json::Value, keys: &[&str]) -> Option<u32> {
+    for key in keys {
+        if let Some(n) = val.get(*key).and_then(|v| v.as_u64()) {
+            return Some(n.min(u32::MAX as u64) as u32);
+        }
+    }
+    None
 }
 
 impl OpenAIChatCompletionRequest {
     pub fn is_thinking_disabled(&self) -> bool {
-        if self.think == Some(false) {
+        if self.think == Some(false) || self.enable_thinking == Some(false) {
             return true;
         }
         if let Some(ref eff) = self.reasoning_effort {
-            let e = eff.trim().to_ascii_lowercase();
-            if matches!(e.as_str(), "none" | "off" | "false" | "0" | "0.0") {
+            if is_effort_off(eff) {
+                return true;
+            }
+        }
+        if let Some(ref kwargs) = self.chat_template_kwargs {
+            if kwargs.get("enable_thinking").and_then(|v| v.as_bool()) == Some(false)
+                || kwargs.get("think").and_then(|v| v.as_bool()) == Some(false)
+            {
+                return true;
+            }
+        }
+        if let Some(ref t) = self.thinking {
+            if t.as_bool() == Some(false)
+                || t.get("enabled").and_then(|v| v.as_bool()) == Some(false)
+                || t.get("type")
+                    .and_then(|v| v.as_str())
+                    .map_or(false, is_effort_off)
+            {
+                return true;
+            }
+        }
+        if let Some(ref r) = self.reasoning {
+            if r.as_bool() == Some(false)
+                || r.get("enabled").and_then(|v| v.as_bool()) == Some(false)
+                || r.get("exclude").and_then(|v| v.as_bool()) == Some(true)
+                    && r.get("effort").is_none()
+                    && r.get("max_tokens").is_none()
+                || r.get("effort")
+                    .and_then(|v| v.as_str())
+                    .map_or(false, is_effort_off)
+            {
                 return true;
             }
         }
         if let Some(ref opts) = self.options {
-            if opts.get("think").and_then(|v| v.as_bool()) == Some(false) {
+            if opts.get("think").and_then(|v| v.as_bool()) == Some(false)
+                || opts.get("enable_thinking").and_then(|v| v.as_bool()) == Some(false)
+            {
+                return true;
+            }
+        }
+        if let Some(ref extra) = self.extra_body {
+            if extra.get("think").and_then(|v| v.as_bool()) == Some(false)
+                || extra.get("enable_thinking").and_then(|v| v.as_bool()) == Some(false)
+                || extra
+                    .get("chat_template_kwargs")
+                    .and_then(|k| k.get("enable_thinking"))
+                    .and_then(|v| v.as_bool())
+                    == Some(false)
+            {
                 return true;
             }
         }
         false
+    }
+
+    pub fn effective_reasoning_effort(&self) -> Option<String> {
+        if let Some(ref eff) = self.reasoning_effort {
+            let trimmed = eff.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_ascii_lowercase());
+            }
+        }
+        if let Some(eff) = self
+            .reasoning
+            .as_ref()
+            .and_then(|r| r.get("effort"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(eff.to_ascii_lowercase());
+        }
+        if let Some(eff) = self
+            .options
+            .as_ref()
+            .and_then(|o| o.get("reasoning_effort"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(eff.to_ascii_lowercase());
+        }
+        if let Some(eff) = self
+            .extra_body
+            .as_ref()
+            .and_then(|e| e.get("reasoning_effort"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(eff.to_ascii_lowercase());
+        }
+        None
+    }
+
+    pub fn requested_thinking_budget(&self) -> Option<u32> {
+        if let Some(b) = self.thinking_budget {
+            return Some(b);
+        }
+        if let Some(ref t) = self.thinking {
+            if let Some(b) = json_u32(t, &["budget_tokens", "max_tokens", "thinking_budget"]) {
+                return Some(b);
+            }
+        }
+        if let Some(ref r) = self.reasoning {
+            if let Some(b) = json_u32(r, &["max_tokens", "budget_tokens", "thinking_budget"]) {
+                return Some(b);
+            }
+        }
+        if let Some(ref kwargs) = self.chat_template_kwargs {
+            if let Some(b) = json_u32(kwargs, &["thinking_budget", "max_thinking_tokens", "budget_tokens"]) {
+                return Some(b);
+            }
+        }
+        if let Some(ref opts) = self.options {
+            if let Some(b) = json_u32(opts, &["thinking_budget", "max_thinking_tokens", "budget_tokens"]) {
+                return Some(b);
+            }
+        }
+        if let Some(ref extra) = self.extra_body {
+            if let Some(b) = json_u32(extra, &["thinking_budget", "max_thinking_tokens", "budget_tokens"]) {
+                return Some(b);
+            }
+        }
+        None
     }
 
     pub fn requested_context(&self) -> Option<u32> {
@@ -381,5 +524,65 @@ mod tests {
         let (text, imgs) = msg.extract_text_and_images("<__media__>");
         assert_eq!(text, "Describe this screenshot:\n<__media__>\nBe brief.");
         assert_eq!(imgs, vec!["data:image/png;base64,iVBORw0K"]);
+    }
+
+    #[test]
+    fn test_thinking_controls_and_budget_parsing() {
+        // vLLM / Qwen `enable_thinking: false` + `reasoning_effort: "low"`
+        let r1: OpenAIChatCompletionRequest = serde_json::from_value(serde_json::json!({
+            "model": "qwen4",
+            "messages": [],
+            "enable_thinking": false,
+            "reasoning_effort": "low"
+        }))
+        .unwrap();
+        assert!(r1.is_thinking_disabled());
+        assert_eq!(r1.effective_reasoning_effort().as_deref(), Some("low"));
+
+        // `chat_template_kwargs.enable_thinking = false`
+        let r2: OpenAIChatCompletionRequest = serde_json::from_value(serde_json::json!({
+            "model": "qwen4",
+            "messages": [],
+            "chat_template_kwargs": { "enable_thinking": false }
+        }))
+        .unwrap();
+        assert!(r2.is_thinking_disabled());
+
+        // Anthropic/LiteLLM `thinking: {type: "disabled"}` vs `{type: "enabled", budget_tokens: 1024}`
+        let r3: OpenAIChatCompletionRequest = serde_json::from_value(serde_json::json!({
+            "model": "qwen4",
+            "messages": [],
+            "thinking": { "type": "disabled" }
+        }))
+        .unwrap();
+        assert!(r3.is_thinking_disabled());
+
+        let r4: OpenAIChatCompletionRequest = serde_json::from_value(serde_json::json!({
+            "model": "qwen4",
+            "messages": [],
+            "thinking": { "type": "enabled", "budget_tokens": 1024 }
+        }))
+        .unwrap();
+        assert!(!r4.is_thinking_disabled());
+        assert_eq!(r4.requested_thinking_budget(), Some(1024));
+
+        // OpenRouter `reasoning: {effort: "low", max_tokens: 768}` + `max_thinking_tokens` alias
+        let r5: OpenAIChatCompletionRequest = serde_json::from_value(serde_json::json!({
+            "model": "qwen4",
+            "messages": [],
+            "reasoning": { "effort": "low", "max_tokens": 768 }
+        }))
+        .unwrap();
+        assert!(!r5.is_thinking_disabled());
+        assert_eq!(r5.effective_reasoning_effort().as_deref(), Some("low"));
+        assert_eq!(r5.requested_thinking_budget(), Some(768));
+
+        let r6: OpenAIChatCompletionRequest = serde_json::from_value(serde_json::json!({
+            "model": "qwen4",
+            "messages": [],
+            "max_thinking_tokens": 2048
+        }))
+        .unwrap();
+        assert_eq!(r6.requested_thinking_budget(), Some(2048));
     }
 }

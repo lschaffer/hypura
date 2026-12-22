@@ -766,6 +766,80 @@ fn post_thought_slice(mut text: &str) -> Option<&str> {
     }
 }
 
+/// If `text` is currently inside an unclosed reasoning/thought block, return the
+/// closing sequence to inject into the KV cache & stream to transition the model
+/// cleanly out of thinking and into its final answer or tool call.
+pub fn active_unclosed_thought_closer(mut text: &str) -> Option<&'static str> {
+    // `(open_tag, primary_close, alt_close, injected_close_sequence)`
+    const THOUGHT_SPECS: &[(&str, &str, Option<&str>, &str)] = &[
+        ("<|channel>thought", "<channel|>", None, "<channel|>\n"),
+        (
+            "<|channel|>thought",
+            "<|end|>",
+            Some("<channel|>"),
+            "<|end|>\n",
+        ),
+        (
+            "<|channel|>analysis",
+            "<|end|>",
+            None,
+            "<|end|><|start|>assistant<|channel|>final<|message|>",
+        ),
+        (
+            "<|thought>",
+            "<thought|>",
+            Some("</thought|>"),
+            "<thought|>\n",
+        ),
+        ("<thought>", "</thought>", None, "\n</thought>\n\n"),
+        ("<think>", "</think>", None, "\n</think>\n\n"),
+        ("[THINK]", "[/THINK]", None, "\n[/THINK]\n"),
+        (
+            "<|content_thinking|>",
+            "<|end_message|>",
+            None,
+            "<|end_message|><|message_model|><|content_text|>",
+        ),
+        (
+            "<|start|>assistant to=self<|message|>",
+            "<|eom|>",
+            Some("<|eot|>"),
+            "<|eom|><|start|>assistant to=user<|message|>",
+        ),
+        (
+            "to=self<|message|>",
+            "<|eom|>",
+            Some("<|eot|>"),
+            "<|eom|><|start|>assistant to=user<|message|>",
+        ),
+    ];
+
+    loop {
+        let trimmed = text.trim_start();
+        let mut matched_closed = false;
+        for &(open_tag, close_tag, alt_close, inject_seq) in THOUGHT_SPECS {
+            if let Some(after_open) = trimmed.strip_prefix(open_tag) {
+                if let Some(close_idx) = after_open.find(close_tag) {
+                    text = &after_open[close_idx + close_tag.len()..];
+                    matched_closed = true;
+                    break;
+                }
+                if let Some(alt) = alt_close {
+                    if let Some(alt_idx) = after_open.find(alt) {
+                        text = &after_open[alt_idx + alt.len()..];
+                        matched_closed = true;
+                        break;
+                    }
+                }
+                return Some(inject_seq);
+            }
+        }
+        if !matched_closed {
+            return None;
+        }
+    }
+}
+
 /// Check if generation should terminate early due to stop tokens, turn boundaries, or tool call completion.
 /// Read the degenerate repetition-loop detection window from `HYPURA_LOOP_DETECT_TOKENS`
 /// (default `256` tokens; set `0` to disable).
@@ -1697,16 +1771,27 @@ pub fn generate_from_loaded(
         let max_tokens = sampling.max_tokens;
         let stop_seqs = &sampling.stop_sequences;
         let loop_window = loop_detect_window();
+        let thinking_budget = sampling.thinking_budget.filter(|&b| b > 0);
+        let mut thinking_tokens_used: u32 = 0;
+        let mut thinking_budget_forced = false;
+        let mut force_close_seq: Option<&'static str> = None;
         let mut generated_token_ids: Vec<i32> = Vec::with_capacity(256);
 
-        let mut emit_and_check_stop = |token_id: i32, n_gen: &mut u32| -> bool {
+        let emit_and_check_stop = |token_id: i32,
+                                   n_gen: &mut u32,
+                                   gen_text: &mut String,
+                                   gen_ids: &mut Vec<i32>,
+                                   think_used: &mut u32,
+                                   think_forced: bool,
+                                   pending_close: &mut Option<&'static str>|
+         -> bool {
             let is_eog = loaded.model.is_eog(token_id);
             let is_control = loaded.model.is_control(token_id);
             let piece = loaded.model.token_to_piece(token_id);
 
             *n_gen += 1;
-            generated_token_ids.push(token_id);
-            generated_text.push_str(&piece);
+            gen_ids.push(token_id);
+            gen_text.push_str(&piece);
 
             let elapsed = gen_start.elapsed().as_secs_f64();
             let tok_per_sec = if elapsed > 0.0 {
@@ -1716,7 +1801,7 @@ pub fn generate_from_loaded(
             };
 
             if *n_gen == 1 || *n_gen % 32 == 0 {
-                let tail_preview: String = generated_text
+                let tail_preview: String = gen_text
                     .chars()
                     .rev()
                     .take(80)
@@ -1771,12 +1856,12 @@ pub fn generate_from_loaded(
                 return true;
             }
 
-            if should_stop_early(&generated_text, stop_seqs) {
+            if should_stop_early(gen_text, stop_seqs) {
                 return true;
             }
 
             if loop_window > 0 && (*n_gen % 16 == 0) {
-                if let Some(period) = detect_degenerate_repetition_loop(&generated_token_ids, loop_window) {
+                if let Some(period) = detect_degenerate_repetition_loop(gen_ids, loop_window) {
                     tracing::warn!(
                         "Detected degenerate repetition loop (period={} tokens over {} trailing tokens) at token #{}; stopping generation early",
                         period,
@@ -1787,12 +1872,31 @@ pub fn generate_from_loaded(
                 }
             }
 
+            if let Some(budget) = thinking_budget {
+                if !think_forced && pending_close.is_none() {
+                    if let Some(closer) = active_unclosed_thought_closer(gen_text) {
+                        *think_used += 1;
+                        if *think_used >= budget {
+                            *pending_close = Some(closer);
+                        }
+                    }
+                }
+            }
+
             *n_gen >= max_tokens
         };
 
         if max_tokens > 0 {
             let first_tok = sampler.sample(&mut session.ctx, -1);
-            let mut stopped = emit_and_check_stop(first_tok, &mut n_generated);
+            let mut stopped = emit_and_check_stop(
+                first_tok,
+                &mut n_generated,
+                &mut generated_text,
+                &mut generated_token_ids,
+                &mut thinking_tokens_used,
+                thinking_budget_forced,
+                &mut force_close_seq,
+            );
             let mut pending_token: Option<i32> = if stopped { None } else { Some(first_tok) };
 
             while !stopped {
@@ -1808,11 +1912,95 @@ pub fn generate_from_loaded(
                     );
                     break;
                 }
+
+                // Enforce thinking budget cap by injecting the matching closing tag into KV cache
+                // and output stream so the model transitions immediately to its final answer / tool call.
+                if let Some(closer) = force_close_seq.take() {
+                    thinking_budget_forced = true;
+                    if let Err(e) = session.ctx.decode(&[tok]) {
+                        decode_err = Some(e);
+                        break;
+                    }
+                    session.tokens.push(tok);
+
+                    let close_toks = loaded.model.tokenize(closer, false, true);
+                    if !close_toks.is_empty()
+                        && session.tokens.len() + close_toks.len() < session.n_ctx as usize
+                    {
+                        if let Err(e) = session.ctx.decode(&close_toks) {
+                            decode_err = Some(e);
+                            break;
+                        }
+                        session.tokens.extend_from_slice(&close_toks);
+                        generated_token_ids.extend_from_slice(&close_toks);
+                        n_generated = n_generated.saturating_add(close_toks.len() as u32);
+                        generated_text.push_str(closer);
+
+                        let elapsed = gen_start.elapsed().as_secs_f64();
+                        let tok_per_sec = if elapsed > 0.0 {
+                            n_generated as f64 / elapsed
+                        } else {
+                            0.0
+                        };
+                        tracing::info!(
+                            "Thinking budget cap reached ({}/{} tokens at {:.1}s); injected {:?} ({} tok) to transition to final answer",
+                            thinking_tokens_used,
+                            thinking_budget.unwrap_or(0),
+                            elapsed,
+                            closer,
+                            close_toks.len()
+                        );
+                        if token_tx
+                            .send(GeneratedToken {
+                                text: closer.to_string(),
+                                token_id: *close_toks.last().unwrap_or(&0),
+                                tok_per_sec,
+                                is_eog: false,
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                        if n_generated >= max_tokens {
+                            break;
+                        }
+                    } else {
+                        tracing::warn!(
+                            "Skipping thinking-budget close injection {:?}: empty tokens or insufficient KV headroom",
+                            closer
+                        );
+                    }
+
+                    let next_tok = sampler.sample(&mut session.ctx, -1);
+                    if emit_and_check_stop(
+                        next_tok,
+                        &mut n_generated,
+                        &mut generated_text,
+                        &mut generated_token_ids,
+                        &mut thinking_tokens_used,
+                        thinking_budget_forced,
+                        &mut force_close_seq,
+                    ) {
+                        stopped = true;
+                    } else {
+                        pending_token = Some(next_tok);
+                    }
+                    continue;
+                }
+
                 let remaining = (max_tokens - n_generated) as usize;
                 let kv_room = (session.n_ctx as usize).saturating_sub(start_pos + 1);
 
+                // Pause speculative multi-token drafting right before a thinking budget cap
+                // so the close tag fires on the exact token boundary without overshoot.
+                let near_thinking_budget = thinking_budget.map_or(false, |b| {
+                    !thinking_budget_forced
+                        && thinking_tokens_used.saturating_add(MAX_NGRAM_DRAFT as u32 + 2) >= b
+                });
+
                 // Attempt prompt-lookup n-gram speculative batch verification when enabled
                 let draft = if speculative_enabled
+                    && !near_thinking_budget
                     && remaining >= min_draft_len + 1
                     && kv_room >= min_draft_len + 1
                 {
@@ -1837,7 +2025,15 @@ pub fn generate_from_loaded(
                         }
                         session.tokens.push(tok);
                         let next_tok = sampler.sample(&mut session.ctx, -1);
-                        if emit_and_check_stop(next_tok, &mut n_generated) {
+                        if emit_and_check_stop(
+                            next_tok,
+                            &mut n_generated,
+                            &mut generated_text,
+                            &mut generated_token_ids,
+                            &mut thinking_tokens_used,
+                            thinking_budget_forced,
+                            &mut force_close_seq,
+                        ) {
                             stopped = true;
                         } else {
                             pending_token = Some(next_tok);
@@ -1864,7 +2060,15 @@ pub fn generate_from_loaded(
                     let mut accepted_in_batch: Vec<i32> = vec![tok];
                     for (i, &draft_tok) in draft.iter().enumerate() {
                         let sampled = sampler.sample(&mut session.ctx, i as i32);
-                        let should_stop = emit_and_check_stop(sampled, &mut n_generated);
+                        let should_stop = emit_and_check_stop(
+                            sampled,
+                            &mut n_generated,
+                            &mut generated_text,
+                            &mut generated_token_ids,
+                            &mut thinking_tokens_used,
+                            thinking_budget_forced,
+                            &mut force_close_seq,
+                        );
                         if sampled == draft_tok && !should_stop {
                             // Draft accepted — already decoded at `start_pos + 1 + i`
                             session.tokens.push(sampled);
@@ -1905,7 +2109,15 @@ pub fn generate_from_loaded(
                     if all_matched && !stopped {
                         // All `k` drafts matched — collect bonus token from logits[k]
                         let bonus = sampler.sample(&mut session.ctx, k as i32);
-                        if emit_and_check_stop(bonus, &mut n_generated) {
+                        if emit_and_check_stop(
+                            bonus,
+                            &mut n_generated,
+                            &mut generated_text,
+                            &mut generated_token_ids,
+                            &mut thinking_tokens_used,
+                            thinking_budget_forced,
+                            &mut force_close_seq,
+                        ) {
                             stopped = true;
                         } else {
                             pending_token = Some(bonus);
@@ -1920,7 +2132,15 @@ pub fn generate_from_loaded(
                     session.tokens.push(tok);
 
                     let next_tok = sampler.sample(&mut session.ctx, -1);
-                    if emit_and_check_stop(next_tok, &mut n_generated) {
+                    if emit_and_check_stop(
+                        next_tok,
+                        &mut n_generated,
+                        &mut generated_text,
+                        &mut generated_token_ids,
+                        &mut thinking_tokens_used,
+                        thinking_budget_forced,
+                        &mut force_close_seq,
+                    ) {
                         stopped = true;
                     } else {
                         pending_token = Some(next_tok);
@@ -3583,5 +3803,49 @@ mod tests {
         // Varied normal output -> NOT flagged
         let varied: Vec<i32> = (0..500).collect();
         assert_eq!(detect_degenerate_repetition_loop(&varied, 256), None);
+    }
+
+    #[test]
+    fn test_active_unclosed_thought_closer() {
+        // Unclosed Qwen / DeepSeek <think>
+        assert_eq!(
+            active_unclosed_thought_closer("<think>\nStill reasoning..."),
+            Some("\n</think>\n\n")
+        );
+        // Closed Qwen <think> -> None
+        assert_eq!(
+            active_unclosed_thought_closer("<think>\nDone</think>\n\nFinal HTML"),
+            None
+        );
+        // Gemma 4 unclosed / closed
+        assert_eq!(
+            active_unclosed_thought_closer("<|channel>thought\nEvaluating stations"),
+            Some("<channel|>\n")
+        );
+        assert_eq!(
+            active_unclosed_thought_closer("<|channel>thought\nDone<channel|>Answer"),
+            None
+        );
+        // Harmony / GPT-OSS unclosed analysis
+        assert_eq!(
+            active_unclosed_thought_closer("<|channel|>analysis<|message|>Working..."),
+            Some("<|end|><|start|>assistant<|channel|>final<|message|>")
+        );
+        // Muse Glimmer to=self unclosed / closed
+        assert_eq!(
+            active_unclosed_thought_closer("to=self<|message|>Checking weather tools"),
+            Some("<|eom|><|start|>assistant to=user<|message|>")
+        );
+        assert_eq!(
+            active_unclosed_thought_closer("to=self<|message|>Done<|eom|><|start|>assistant to=user<|message|>Hi"),
+            None
+        );
+        // Mistral [THINK]
+        assert_eq!(
+            active_unclosed_thought_closer("[THINK]thinking..."),
+            Some("\n[/THINK]\n")
+        );
+        // Normal non-thinking output -> None
+        assert_eq!(active_unclosed_thought_closer("Hello world"), None);
     }
 }

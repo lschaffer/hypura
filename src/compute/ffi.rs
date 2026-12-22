@@ -40,6 +40,12 @@ pub struct SamplingParams {
     pub dry_penalty_last_n: i32,
     pub seed: u32,
     pub max_tokens: u32,
+    /// Optional cap on tokens spent inside an unclosed reasoning/thought block
+    /// (e.g. `<think>...</think>`, `<|channel>thought...<channel|>`). When reached,
+    /// Hypura injects the matching closing tag into KV cache & stream so the model
+    /// transitions cleanly to its final answer or tool call. `None` = unlimited.
+    #[serde(default)]
+    pub thinking_budget: Option<u32>,
     #[serde(default)]
     pub stop_sequences: Vec<String>,
 }
@@ -59,6 +65,7 @@ impl Default for SamplingParams {
             dry_penalty_last_n: default_dry_penalty_last_n(),
             seed: 42,
             max_tokens: 8192,
+            thinking_budget: None,
             stop_sequences: Vec::new(),
         }
     }

@@ -20,9 +20,16 @@ pub struct ChatRequest {
     pub stream: bool,
     #[serde(default)]
     pub options: GenerateOptions,
-    /// Accepted but ignored for MVP.
     #[serde(default)]
     pub tools: Option<serde_json::Value>,
+    #[serde(default)]
+    pub think: Option<bool>,
+    #[serde(default)]
+    pub enable_thinking: Option<bool>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    #[serde(default, alias = "max_thinking_tokens", alias = "reasoning_budget")]
+    pub thinking_budget: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -68,6 +75,8 @@ pub struct GenerateOptions {
     pub num_ctx: Option<u32>,
     pub seed: Option<u32>,
     pub stop: Option<Vec<String>>,
+    pub think: Option<bool>,
+    pub thinking_budget: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
