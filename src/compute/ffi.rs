@@ -58,7 +58,7 @@ impl Default for SamplingParams {
             dry_allowed_length: default_dry_allowed_length(),
             dry_penalty_last_n: default_dry_penalty_last_n(),
             seed: 42,
-            max_tokens: 512,
+            max_tokens: 8192,
             stop_sequences: Vec::new(),
         }
     }

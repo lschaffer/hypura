@@ -12,7 +12,7 @@ pub struct OpenAIChatCompletionRequest {
     pub temperature: Option<f32>,
     #[serde(default)]
     pub top_p: Option<f32>,
-    #[serde(default)]
+    #[serde(default, alias = "max_completion_tokens")]
     pub max_tokens: Option<u32>,
     #[serde(default, deserialize_with = "deserialize_stop_sequences")]
     pub stop: Option<Vec<String>>,
@@ -232,7 +232,7 @@ pub struct OpenAICompletionRequest {
     pub prompt: String,
     #[serde(default)]
     pub stream: bool,
-    #[serde(default)]
+    #[serde(default, alias = "max_completion_tokens")]
     pub max_tokens: Option<u32>,
     #[serde(default)]
     pub temperature: Option<f32>,
