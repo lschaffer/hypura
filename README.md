@@ -22,7 +22,7 @@
 | Platform | GPU Backend | Repository |
 | :--- | :--- | :--- |
 | **macOS (Apple Silicon M1–M6)** | Metal + Accelerate AMX | **[`lschaffer/hypura`](https://github.com/lschaffer/hypura)** *(this repo — notarized `.dmg` & Homebrew Cask)* |
-| **Windows & Linux (NVIDIA / AMD / Intel)** | Vulkan | **[`lschaffer/hypura_vk`](https://github.com/lschaffer/hypura_vk)** *(Hypura VK — cross-platform Vulkan edition)* |
+| **Windows & Linux (NVIDIA / AMD / Intel)** | Vulkan | **[`lschaffer/hypura_vk`](https://github.com/lschaffer/hypura_vk)** *(Hypura VK — in development)* |
 
 > [!NOTE]
 > **Transparency / Development Model:** The code in this fork is authored by AI coding agents (**Antigravity**), while architecture decisions, hardware benchmarking, real-world testing, code signing/notarization, and releases are **directed, verified, and maintained by a human**.
