@@ -10,13 +10,19 @@
 
 [![Latest Release](https://img.shields.io/github/v/release/lschaffer/hypura?style=for-the-badge&color=ec6607)](https://github.com/lschaffer/hypura/releases/latest)
 [![Platform](https://img.shields.io/badge/macOS-Apple%20Silicon%20(M1%E2%80%93M6)-black?style=for-the-badge&logo=apple)](https://github.com/lschaffer/hypura/releases/latest)
+[![Windows & Linux Vulkan](https://img.shields.io/badge/Windows%20%26%20Linux-Vulkan%20(hypura__vk)-dc2626?style=for-the-badge&logo=vulkan)](https://github.com/lschaffer/hypura_vk)
 [![Notarized](https://img.shields.io/badge/Apple-Signed%20%26%20Notarized-2ea44f?style=for-the-badge)](https://github.com/lschaffer/hypura/releases/latest)
 [![API](https://img.shields.io/badge/API-OpenAI%20%2B%20Ollama-2563eb?style=for-the-badge)](#http-server-openai--ollama-compatible)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](LICENSE)
 
 > **Run 33.6 GiB `Qwen4-35B-A3B` (56.4B params) on a 24 GB Mac mini M4 Pro at `111.6 tok/s` prefill (`ubatch=2048`), up to `19.1 tok/s` generation, and `91–175 ms` Disk KV restore for 35K–42K-token tool prompts** — in a native, notarized macOS Menu Bar app.
 >
-> **[⬇ Download Latest Notarized macOS Installer (`.dmg`)](https://github.com/lschaffer/hypura/releases/latest)** &nbsp;|&nbsp; **[📊 Live 24 GB M4 Pro Benchmark (`Gemma 4` vs `Qwen 4` vs `Muse Glimmer 1.5`)](docs/LIVE_BENCHMARK_24GB_M4_PRO.md)**
+> **[⬇ Download Latest Notarized macOS Installer (`.dmg`)](https://github.com/lschaffer/hypura/releases/latest)** &nbsp;|&nbsp; **[📊 Live 24 GB M4 Pro Benchmark (`Gemma 4` vs `Qwen 4` vs `Muse Glimmer 1.5`)](docs/LIVE_BENCHMARK_24GB_M4_PRO.md)** &nbsp;|&nbsp; **[🪟🐧 Windows & Linux Vulkan (`hypura_vk`)](https://github.com/lschaffer/hypura_vk)**
+
+| Platform | GPU Backend | Repository |
+| :--- | :--- | :--- |
+| **macOS (Apple Silicon M1–M6)** | Metal + Accelerate AMX | **[`lschaffer/hypura`](https://github.com/lschaffer/hypura)** *(this repo — notarized `.dmg` & Homebrew Cask)* |
+| **Windows & Linux (NVIDIA / AMD / Intel)** | Vulkan | **[`lschaffer/hypura_vk`](https://github.com/lschaffer/hypura_vk)** *(Hypura VK — cross-platform Vulkan edition)* |
 
 > [!NOTE]
 > **Transparency / Development Model:** The code in this fork is authored by AI coding agents (**Antigravity**), while architecture decisions, hardware benchmarking, real-world testing, code signing/notarization, and releases are **directed, verified, and maintained by a human**.
@@ -40,6 +46,8 @@
 * **Hybrid Metal+NVMe MoE, `1024/1024` Prefill & Live SSE Progress (v0.3.0–v0.3.2)**: Keeps ~26–28/40 hot MoE layers directly on Metal GPU while streaming overflow layers from permanent demand-paged virtual slots with background co-activation prefetching — running **`Qwen4-35B-A3B` (33.59 GiB / 56.4B params)** at **`56–68 tok/s` prefill** (`1024/1024`) and **`9–13.8 tok/s` generation** on a 24 GB Mac mini M4 Pro, while streaming live prefill progress (`hypura_status` + `delta.reasoning_content`) and ETA to clients and the Dashboard.
 * **Context-Independent Disk KV Prefix Cache & Lossless N-gram Speculative Decoding**: Saves large 3K–35K+ agentic system+tools prefixes to `~/.hypura/kv_cache/` for **`~0.2s` restore** across restarts, model switches, and growing context windows (4K–256K UI presets + smart system-preserving overflow), and delivers up to **33.1 tok/s** (**2.08× faster**) on dense 24B coding models (`Devstral-Small-2-24B`). See **[docs/PERFORMANCE_OPTIMIZATIONS.md](docs/PERFORMANCE_OPTIMIZATIONS.md)**.
 * **Multimodal Vision (`libmtmd` / `image_url`) & Full Model Management**: Auto-discovers `mmproj*.gguf` projectors for OpenAI `image_url` (`data:image/...;base64,...` / `file://...`) requests, plus `pull`/`rm`/`list` across Ollama Registry, Hugging Face Tree API, and `~/.ollama/models`.
+* **Active Thinking Budget Cap & Full Thinking-Off Controls (v0.3.8)**: Automatically enforces effort-based thinking token ceilings (`minimal` → `512`, `low` → `1024`, `medium` → `2048`, `high` → `4096`), explicit per-request budgets (`thinking_budget` / `max_thinking_tokens` / `thinking.budget_tokens` / `reasoning.max_tokens`), and a Settings (`⌘,`) **Thinking Budget** selector (`HYPURA_THINKING_BUDGET`) — cleanly injecting each model's closing control tag (`</think>`, `<channel|>`, `<|eom|>`, `[/THINK]`) into the KV cache and SSE stream so reasoning models never burn their entire token budget overthinking. Honors `think: false`, `enable_thinking: false`, `chat_template_kwargs`, `thinking`, `reasoning`, and `max_completion_tokens`, with a default `max_tokens` of `8192`.
+* **Native Meta Muse Glimmer 1.5, Configurable `ubatch` & Anti-Loop Guards (v0.3.5–v0.3.7)**: Native Muse Spark Open chat template & ATEM `<atem:function_calls>` parser, Settings UI **Prefill Batch (`ubatch`)** selector (`Auto` / `512` / `1024` / `2048` / `4096` — doubling Qwen 4 35K cold prefill to `111.6 tok/s`), DRY n-gram repetition sampling + periodic repetition-loop early stop, and pre-suffix multi-turn Disk KV checkpointing (`47,160 / 47,165` tokens reused across turns).
 * **Compact SWA KV Cache (`swa_full=false`) & Up-to-date `llama.cpp` (`80d05b1e6`)**: Shrinks Gemma 4 26B SWA KV cache from `5.1 GiB` to **`212.5 MiB`** (~4.9 GB Metal VRAM freed) for **11.8× faster** 36K+ long-context prefill (`377–1,405 tok/s`, `38 tok/s` decode), alongside native `qwen4` / `qwen4exp`, Metal BF16 & `TQ1_0`, `libmtmd` vision, modern 2026 quantizations (`NVFP4`, `MXFP4`, `Q2_0`, `Q1_0`, `TQ1_0`, `TQ2_0`, `F8_E4M3`), multi-shard split GGUFs, and Apple Accelerate BLAS (`AMX`).
 
 ---

@@ -1,24 +1,72 @@
-# Hypura v0.3.4 — Launch & Promotion Kit
+# Hypura v0.3.8 + Hypura VK (Vulkan) — Launch & Promotion Kit
 
-Ready-to-paste posts grounded in verified benchmarks on Apple Silicon (M4 Pro 24 GB & M1 Max 32 GB).
-
----
-
-## 1. GitHub Repository Settings (5-Minute Quick Wins)
-- **Description**: `Storage-tier-aware local LLM engine & notarized macOS Menu Bar app for Apple Silicon — run 33.6 GB Qwen 4 at 13.8 tok/s & 48K Gemma 4 at 38 tok/s on 24 GB Macs`
-- **Topics** (space-separated for GitHub About box):
-  `apple-silicon local-llm llama-cpp metal moe macos ollama-alternative mcp qwen4 gemma4 rust speculative-decoding openai-compatible nvme gguf coding-agent`
-- **Social Preview Image**: [docs/images/hypura-dashboard.jpg](images/hypura-dashboard.jpg) (Menu Bar + Live Dashboard showing `qwen4-35b-a3b-q4_k_m`, GPU/RAM/NVMe split bars, and `tok/s`).
+Ready-to-paste posts grounded in verified benchmarks on Apple Silicon (24 GB Mac mini M4 Pro) and cross-linking **Hypura** (`macOS / Metal`) with **Hypura VK** (`Windows & Linux / Vulkan`).
 
 ---
 
-## 2. Hacker News (`Show HN`) — https://news.ycombinator.com/submit
+## 1. GitHub Repository Settings (5-Minute High-Impact SEO)
 
-> **Note:** Hacker News has no tags/topics — starting the title with `Show HN:` automatically places it in the **Show HN** section. Fill **title** + **url**, leave **text** empty, click **submit**, and immediately post the **First Comment** below on your new thread.
+### A. `lschaffer/hypura` (macOS Apple Silicon / Metal)
+- **Description**: `Storage-tier-aware local LLM engine & notarized macOS Menu Bar app for Apple Silicon — run 33.6 GB Qwen 4 (111 tok/s prefill, 19 tok/s gen), Gemma 4 26B & Muse Glimmer 1.5 on 24 GB Macs. (Windows/Linux Vulkan: lschaffer/hypura_vk)`
+- **Topics**:
+  `apple-silicon local-llm llama-cpp metal moe macos ollama-alternative mcp qwen4 gemma4 muse-glimmer rust speculative-decoding openai-compatible nvme gguf coding-agent`
+- **Social Preview Image**: [docs/images/hypura-dashboard.jpg](images/hypura-dashboard.jpg)
 
-### Title (71 chars — HN limit is 80)
+### B. `lschaffer/hypura_vk` (Windows & Linux / Vulkan)
+- **Description**: `Hypura VK — Cross-platform Vulkan edition of Hypura for Windows & Linux (NVIDIA, AMD, Intel). Storage-tier-aware local LLM engine (GPU -> RAM -> NVMe) with OpenAI/Ollama APIs, Disk KV cache & tool calling.`
+- **Topics**:
+  `vulkan local-llm llama-cpp windows linux amd nvidia intel moe nvme ollama-alternative openai-compatible rust gguf mcp coding-agent hypura`
+- **Tip**: Always write **"Hypura VK (Vulkan for Windows & Linux)"** in the README H1 and GitHub Release titles so search engines index it for Vulkan LLM inference instead of confusing `vk` with VKontakte.
+
+---
+
+## 2. `ggml-org/llama.cpp` Discussions — *Show and Tell* (Zero Karma Gate!)
+
+**URL:** https://github.com/ggml-org/llama.cpp/discussions/new?category=show-and-tell
+
+### Title
 ```text
-Show HN: Hypura – Run 33.6GB Qwen4 and 48K Gemma4 on 24GB Apple Silicon
+Hypura v0.3.8 (macOS Metal) & Hypura VK (Windows/Linux Vulkan): Storage-tier-aware NVMe+GPU streaming, 175ms Disk KV prefix reuse & Active Thinking Budget Cap
+```
+
+### Body
+```markdown
+Hi everyone — sharing two related Rust + vendored `llama.cpp` (`80d05b1e6`) projects built to make large 2026 agentic / multi-tool models (26B–56B MoE + dense) practical on consumer 16–24 GB hardware:
+
+- **macOS (Apple Silicon / Metal):** [lschaffer/hypura](https://github.com/lschaffer/hypura) — native notarized macOS Menu Bar app (`.dmg` + Homebrew Cask) & CLI
+- **Windows & Linux (Vulkan — NVIDIA/AMD/Intel):** [lschaffer/hypura_vk](https://github.com/lschaffer/hypura_vk) — cross-platform Vulkan edition
+
+*(Full transparency: code is authored with AI coding agents while I direct architecture, benchmark on real hardware, test multi-turn MCP workflows, and maintain signed releases.)*
+
+### Engineering highlights built on top of `llama.cpp`
+1. **Hybrid Metal+NVMe MoE Streaming + Zero-RAM Lazy PLE**: For `Qwen4-35B-A3B` (`33.59 GiB` / `56.4B` params, including `13.1 GB` `per_layer_token_embd.weight`), keeps ~25–28/40 MoE layers + all attention/DeltaNet layers on Metal GPU while streaming overflow experts on demand from NVMe (`F_NOCACHE` `pread` pool + demand-paged `MAP_ANON` virtual slots + `MADV_FREE` eviction + async co-activation prefetch). Raising `ubatch` from `1024` → `2048` doubled 35K-token cold prefill (`55` → **`111.6 tok/s`**, peak `127.3 tok/s`) with decode up to **`19.1 tok/s`** on a 24 GB M4 Pro.
+2. **Compact SWA KV Cache (`swa_full=false`)**: Cuts `gemma4-text:26b` 48K SWA KV from `5.1 GiB` → **`212.5 MiB`** (~4.9 GB VRAM freed; `372–1,405 tok/s` prefill, `36–55 tok/s` decode) and keeps `Muse Glimmer 1.5 30B` 64K KV at **`524.9 MiB`** (`442 MiB` full + `82.9 MiB` SWA).
+3. **Context-Independent Persistent Disk KV Prefix Cache (`~/.hypura/kv_cache/`)**: Saves `llama_state_seq_save_file` snapshots right before the trailing generation suffix (`<|im_start|>assistant\n<think>\n`, `<|turn>model\n<|channel>thought\n`, `<|start|>assistant`) so multi-turn 22-tool agent prompts (`35K–47K` tokens) restore in **`91–175 ms`** even across restarts or when clients strip `<think>` from history.
+4. **Active Thinking Budget Cap (`v0.3.8`)**: Maps `reasoning_effort` (`minimal` `512`, `low` `1024`, `medium` `2048`, `high` `4096`), explicit `thinking_budget`, or `HYPURA_THINKING_BUDGET` to an active token counter inside unclosed thought blocks; when hit, Hypura tokenizes (`parse_special=true`) and injects the model's exact closing control sequence (`\n</think>\n\n`, `<channel|>\n`, `<|eom|><|start|>assistant to=user<|message|>`, `[/THINK]`) directly into the KV cache and SSE stream so the model transitions immediately to its final answer or tool call.
+5. **DRY N-gram Sampler + Periodic Loop Guard + Lossless N-gram Speculative Decoding**: Stops infinite JSON/array loops early and gives `2.08×` speedup on `Devstral-Small-2-24B` (`15.9` → `33.1 tok/s`, 0 MB extra VRAM).
+
+### Verified 24 GB Mac mini M4 Pro Live Benchmark (22 MCP Tools, `ubatch=2048`)
+| Model | Size | Mode | Cold Prefill (35K–43K) | Disk KV Restore | Decode | Warm Multi-Turn Total |
+| :--- | :---: | :--- | :---: | :---: | :---: | :---: |
+| **`Gemma 4 26B-A4B`** (`QAT`) | 13.4 GB | Full Metal (`swa_full=false`) | `99.6s` (`372.6 tok/s`) | `91 ms` | `36–55 tok/s` | **`34.4s`** (3 turns) |
+| **`Qwen 4 35B-A3B`** (`Q4_K_M`) | 33.6 GB | Hybrid Metal+NVMe | `312.7s` (`111.6 tok/s`) | `175 ms` | `10.6–19.1 tok/s` | quiet fan! |
+| **`Muse Glimmer 1.5 30B`** | 15.0 GB | Full Metal (`swa_full=false`) | `478.1s` (`89.3 tok/s`) | `102 ms` | `12.4–12.7 tok/s` | **`43.5s`** (2 turns) |
+
+Full logs + reproducible benchmark script: [`docs/LIVE_BENCHMARK_24GB_M4_PRO.md`](https://github.com/lschaffer/hypura/blob/main/docs/LIVE_BENCHMARK_24GB_M4_PRO.md)
+Live Muse Glimmer 1.5 64K agent demo video: https://thiescloud.com/thiesai/cumulusai/cumulusai_hypura_muse.mp4
+
+Feedback and Vulkan / Metal profiling ideas very welcome!
+```
+
+---
+
+## 3. Hacker News (`Show HN`) — https://news.ycombinator.com/submit
+
+> Fill **title** + **url**, leave **text** empty, click **submit**, and immediately post the **First Comment** below on your new thread.
+
+### Title (76 chars — HN limit is 80)
+```text
+Show HN: Hypura – Run 33.6GB Qwen4 & 64K Muse/Gemma4 on 24GB Macs (+ Vulkan)
 ```
 
 ### URL
@@ -28,84 +76,141 @@ https://github.com/lschaffer/hypura
 
 ### First Comment (Technical Systems Breakdown)
 ```text
-Hi HN — I maintain this fork/extension of Hypura (Rust + vendored llama.cpp 80d05b1e6 + native AppKit menu bar UI) to make large 2026 coding/agentic MoE models actually usable on 24 GB Apple Silicon Macs. (Full transparency: the code is authored with AI coding agents while I direct architecture, benchmark on real hardware, sign/notarize, and maintain releases.)
+Hi HN — I maintain Hypura (macOS Apple Silicon / Metal: https://github.com/lschaffer/hypura) and its cross-platform Windows & Linux Vulkan edition, Hypura VK (https://github.com/lschaffer/hypura_vk) — built in Rust over vendored llama.cpp (80d05b1e6) with a native AppKit Menu Bar UI, drop-in OpenAI (/v1/*) and Ollama (/api/*) APIs, and Apple Developer ID notarization. (Full transparency: code is written with AI coding agents while I direct architecture, benchmark on real hardware, and maintain releases.)
 
-Two concrete bottlenecks we ran into on a 24 GB Mac mini M4 Pro (Metal recommendedMaxWorkingSetSize ~19.07 GB) — and what fixed them:
+Five concrete bottlenecks we hit running real 22-tool, 35K–64K-context agentic workloads on a 24 GB Mac mini M4 Pro (Metal recommendedMaxWorkingSetSize ~19.07 GB) — and what solved them:
 
 1. Oversized MoE + Lazy PLE (Qwen4-35B-A3B, 33.59 GiB / 56.4B params, 13.1 GB per-layer token embedding table):
-- Zero-RAM Lazy PLE + Hybrid Metal/NVMe MoE Split: Classify per_layer_token_embd.weight separately from resident weights, keep ~26–28 of 40 MoE layers + all attention/DeltaNet layers directly on Metal, and bind a custom GGML buffer type (Hypura_NVMe) only to the remaining ~12–14 overflow MoE layers.
-- Demand-Paged Permanent Virtual Pool + Co-Activation Prefetch: Pre-allocate MAP_ANON virtual slots per fused expert tensor, stream active expert slices via a multi-threaded F_NOCACHE pread pool, track physical RAM residency in an O(1) LRU cache with interior page-aligned MADV_FREE eviction, and prefetch layer L+1's co-activated experts asynchronously while layer L computes.
-- 1024/1024 Hybrid Prefill Coalescing: For large prefill micro-batches (n_tokens >= 64) where nearly all experts activate anyway, skip GPU->CPU router readback and do a single coalesced sequential read per fused tensor (doubling 32K–40K prefill speed to 56–68 tok/s; 9–13.8 tok/s decode).
+- Zero-RAM Lazy PLE + Hybrid Metal/NVMe MoE split keeps ~25–28/40 MoE layers + all attention/DeltaNet layers on Metal GPU and streams only the remaining ~12–15 overflow MoE layers from NVMe via F_NOCACHE pread + demand-paged MAP_ANON slots + MADV_FREE eviction + async co-activation prefetch.
+- Raising prefill ubatch 1024 -> 2048 doubled 35K cold prefill from 633.9s (55 tok/s) to 312.7s (111.6 tok/s, peak 127.3 tok/s), with 10.6–19.1 tok/s decode — and curiously a much quieter Mac mini fan than full-Metal models because NVMe reads throttle GPU duty cycle to ~35–50%.
 
-2. Sliding-Window Attention KV bloat on Gemma 4 26B at 48K context:
-- llama.cpp defaults to swa_full=true, allocating 5,100 MiB of SWA KV cache at 48K ctx and pushing a 13.4 GB model past Metal's working set.
-- Switching to compact SWA KV buffers (swa_full=false) shrank SWA KV from 5,100 MiB to 212.5 MiB (~4.9 GB Metal VRAM freed), speeding up a 36,760-token 22-tool cold prefill 11.8x (288.4s -> 24.4s at 14.3K; full 36.7K prefill in 97.5s at 377 tok/s, peak 1,405 tok/s; 38.3 tok/s decode).
+2. Sliding-Window Attention KV bloat on Gemma 4 26B & Muse Glimmer 1.5 30B:
+- Compact SWA KV buffers (swa_full=false) cut Gemma 4 26B 48K SWA KV from 5,100 MiB -> 212.5 MiB (~4.9 GB Metal VRAM freed; 372–1,405 tok/s prefill, 36–55 tok/s decode) and kept Muse Glimmer 1.5 30B's 64K KV at 524.9 MiB.
 
-3. Agentic multi-turn latency & coding speed:
-- Context-Independent Persistent Disk KV Prefix Cache (~/.hypura/kv_cache/): Detects the system+tools turn boundary and persists llama_state_seq_save_file snapshots keyed independently of dynamic n_ctx. Restoring a 34,686-token 22-tool agent prefix takes 177 ms on Qwen 4 (and 0.33s on cached Gemma 4 follow-up turns).
-- Lossless Prompt-Lookup N-gram Speculative Decoding (0 MB extra VRAM): 2.08x speedup on Devstral-Small-2-24B (15.9 -> 33.1 tok/s) on coding/tool workflows.
-- Live SSE prefill progress streaming, LAN binding toggle, Keep-on-Top Dashboard/Log windows, and drop-in OpenAI (/v1/*) + Ollama (/api/*) APIs.
+3. Multi-turn Disk KV Prefix Cache (~/.hypura/kv_cache/):
+- Saves llama_state_seq_save_file snapshots right before the trailing generation suffix (<|im_start|>assistant\n<think>\n, <|turn>model\n<|channel>thought\n, <|start|>assistant) so Turn N+1 hits Turn N's snapshot even when clients strip <think> from history.
+- Restoring 35K–42K-token 22-tool prompts takes 91 ms (Gemma 4), 102 ms (Muse Glimmer 1.5), and 175 ms (Qwen 4) across server restarts.
 
-Signed/notarized macOS .dmg (v0.3.4) is on GitHub Releases, or via Homebrew on Apple Silicon:
+4. Active Thinking Budget Cap (v0.3.8):
+- Reasoning models love spending 6,000+ tokens overthinking large tabular prompts before writing a single line of output. Hypura now maps reasoning_effort (low=1024, medium=2048, high=4096) or explicit thinking_budget / UI caps to an active token counter; when reached, it injects the model's exact closing control sequence (</think>, <channel|>, <|eom|>...) directly into the KV cache & SSE stream so the model transitions straight to its final answer or tool call.
+
+5. Lossless Prompt-Lookup N-gram Speculative Decoding + Anti-Loop Guards:
+- 2.08x coding speedup on Devstral-Small-2-24B (15.9 -> 33.1 tok/s, 0 MB extra VRAM), plus DRY n-gram sampling + 256-token periodic loop detection.
+
+Full reproducible 24 GB M4 Pro benchmark (Gemma 4 vs Qwen 4 vs Muse Glimmer 1.5):
+https://github.com/lschaffer/hypura/blob/main/docs/LIVE_BENCHMARK_24GB_M4_PRO.md
+
+Install on Apple Silicon:
   brew tap lschaffer/tap && brew trust lschaffer/tap && brew install --cask lschaffer/tap/hypura
+Or Windows/Linux (Vulkan):
+  https://github.com/lschaffer/hypura_vk
 
-Feedback and profiling ideas from fellow Apple Silicon / llama.cpp hackers very welcome!
+Happy to answer questions on Metal/Vulkan memory placement, swa_full=false, Disk KV prefix caching, or thinking-budget KV injection!
 ```
 
 ---
 
-## 3. Reddit (`r/LocalLLaMA`, `r/LocalLLM`, `r/macapps`) — Show & Tell Post
+## 4. Dev.to / Medium / Hashnode Technical Post
 
 ### Title
 ```text
-Running 33.6 GB Qwen 4 (56–68 tok/s prefill, 9–13.8 tok/s gen) & 48K Gemma 4 26B (11.8× faster prefill via swa_full=false, 38 tok/s gen) on a 24 GB Mac mini M4 Pro — Hypura v0.3.4 (open-source, notarized macOS app + Homebrew Cask)
+Running 33.6 GB Qwen 4, Gemma 4 26B & Muse Glimmer 1.5 Locally on 24 GB Hardware — Inside Hypura (Metal) & Hypura VK (Vulkan)
+```
+
+### Outline & Ready Opening
+```markdown
+Running modern 26B–56B agentic coding models with 22+ MCP tools and 48K–64K context on a 24 GB Mac mini M4 Pro — or a 12–24 GB Windows/Linux Vulkan GPU — exposes five brutal bottlenecks that stock inference runners don't solve out of the box:
+
+1. **Unified Memory / VRAM overflow** (e.g. `Qwen4-35B-A3B` Q4_K_M is `33.59 GiB` with a `13.1 GB` per-layer embedding table)
+2. **Sliding-Window Attention KV bloat** (`swa_full=true` wastes ~4.9 GB VRAM on Gemma 4 26B at 48K ctx)
+3. **Multi-minute cold prefills** on 35K–43K-token tool prompts across restarts
+4. **Reasoning overthinking loops** (burning 6,000+ `<think>` tokens before writing the answer)
+5. **Degenerate repetition loops** in large structured JSON / UI outputs
+
+That's why I built **[Hypura](https://github.com/lschaffer/hypura)** (Apple Silicon / Metal — signed & notarized macOS Menu Bar app + Homebrew Cask) and **[Hypura VK](https://github.com/lschaffer/hypura_vk)** (cross-platform **Vulkan** edition for Windows & Linux on NVIDIA, AMD, and Intel GPUs).
+
+[Paste the benchmark table & 5 findings from docs/LIVE_BENCHMARK_24GB_M4_PRO.md + screenshots docs/images/hypura-dashboard.jpg and docs/images/hypura-disk-kv-live.jpg + embed your YouTube demos.]
+```
+
+---
+
+## 5. Hugging Face Model Discussions Comment (Qwen 4 / Gemma 4 / Muse Glimmer 1.5 GGUF Pages)
+
+```markdown
+Sharing verified local 24 GB Mac mini M4 Pro benchmarks (`ubatch=2048`, `q8_0` KV, 22 real MCP tools, 35K–43K-token prompts) using **[Hypura v0.3.8](https://github.com/lschaffer/hypura)** (macOS Metal; Windows/Linux Vulkan edition at [lschaffer/hypura_vk](https://github.com/lschaffer/hypura_vk)):
+
+- **Gemma 4 26B-A4B QAT** (`swa_full=false`, `212.5 MiB` SWA KV @ 48K): `372.6 tok/s` cold prefill, `91 ms` Disk KV restore, `36–55 tok/s` decode (`34.4s` full 3-turn autonomous MCP workflow)
+- **Qwen 4 35B-A3B Q4_K_M** (`33.6 GiB`, Hybrid Metal+NVMe + lazy 0-RAM PLE): `111.6 tok/s` cold prefill (`ubatch=2048`), `175 ms` Disk KV restore, `10.6–19.1 tok/s` decode, quiet fan
+- **Muse Glimmer 1.5 30B** (native ATEM tool calling, `524.9 MiB` KV @ 64K): `89.3 tok/s` cold prefill, `102 ms` Disk KV restore, `12.4–12.7 tok/s` decode (`43.5s` 2-turn autonomous workflow)
+
+Full logs + reproducible script: https://github.com/lschaffer/hypura/blob/main/docs/LIVE_BENCHMARK_24GB_M4_PRO.md
+```
+
+---
+
+## 6. Reddit (`r/LocalLLaMA`, `r/LocalLLM`, `r/vulkan`, `r/macapps`)
+
+> **Note:** `r/LocalLLaMA` requires a bit of subreddit comment karma first — post helpful replies there for a few days while posting immediately to `r/LocalLLM`, `r/vulkan` (for `hypura_vk`), or `r/macapps` (for the notarized macOS app).
+
+### Title
+```text
+Head-to-head 24 GB M4 Pro benchmark: Qwen 4 35B-A3B (33.6 GB, 111 tok/s prefill, 19 tok/s gen), Gemma 4 26B (372 tok/s prefill, 55 tok/s gen) & Muse Glimmer 1.5 30B (64K ctx) — Hypura v0.3.8 (macOS Metal) + Hypura VK (Windows/Linux Vulkan)
 ```
 
 ### Body
 ```markdown
-Like a lot of 24 GB Apple Silicon owners, I wanted to run large 2026 coding/agentic models (`Qwen4-35B-A3B` Q4_K_M is **33.59 GiB / 56.4B params** with its 13.1 GB per-layer token embedding table, and `Gemma 4 26B-A4B` at 48K context with 22 MCP tools) without OOMing macOS or waiting 10+ minutes per turn.
+I benchmarked three of the best 2026 local tool-calling models head-to-head on a **24 GB Mac mini M4 Pro** using real 22-tool, 35K–43K-token MCP prompts — and built **[Hypura v0.3.8](https://github.com/lschaffer/hypura)** (signed/notarized macOS Menu Bar app + CLI) alongside **[Hypura VK](https://github.com/lschaffer/hypura_vk)** (Vulkan edition for Windows & Linux) to solve the real bottlenecks:
 
-I've been building on top of [Hypura](https://github.com/lschaffer/hypura) (a Rust + vendored `llama.cpp` storage-tier-aware scheduler for Apple Silicon) and just released **v0.3.4** as a signed, Apple-notarized native macOS Menu Bar app (`.dmg` + Homebrew Cask) & CLI with drop-in OpenAI (`/v1/*`) and Ollama (`/api/*`) APIs. *(Note: authored with AI coding agents under human architecture, benchmarking, and maintenance.)*
+### Verified 24 GB M4 Pro Results (`ubatch=2048`, 22 MCP tools)
+| Model | Size | Mode | Cold Prefill (35K–43K) | Disk KV Restore | Decode | Notes |
+| :--- | :---: | :--- | :---: | :---: | :---: | :--- |
+| **`Gemma 4 26B-A4B`** (`QAT`) | 13.4 GB | Full Metal (`swa_full=false`) | **`99.6s`** (`372.6 tok/s`) | `91 ms` | **`36–55 tok/s`** | Fastest overall (`34.4s` 3-turn warm test) |
+| **`Qwen 4 35B-A3B`** (`Q4_K_M`) | 33.6 GB | Hybrid Metal+NVMe | **`312.7s`** (`111.6 tok/s`) | `175 ms` | **`10.6–19.1 tok/s`** | 13.1 GB lazy PLE (0 GB RAM) + **quiet Mac fan** |
+| **`Muse Glimmer 1.5 30B`** | 15.0 GB | Full Metal (`swa_full=false`) | **`478.1s`** (`89.3 tok/s`) | `102 ms` | **`12.4–12.7 tok/s`** | Native ATEM tool calling, only `525 MiB` KV @ 64K |
 
-### What actually moved the needle on a 24 GB M4 Pro (`19.07 GB` Metal working set):
-1. **Compact SWA KV Cache (`swa_full=false`) — 11.8× Faster Gemma 4 Long-Context Prefill**: On `gemma4-text:26b-a4b-it-qat` at 48K context, switching SWA KV buffers from full-context to sliding-window cut SWA KV VRAM from **`5,100 MiB` → `212.5 MiB`** (~4.9 GB Metal VRAM freed). A 36,760-token 22-tool cold prefill dropped from `288.4s` → **`24.4s` at 14.3K** (full 36.7K in `97.5s` / `377 tok/s`, peak `1,405 tok/s`), with cached follow-up turns in **`0.33s`** and **`38.3 tok/s`** decode.
-2. **Lazy-PLE Classification + Hybrid Metal/NVMe MoE Placement**: For `Qwen4-35B-A3B` (33.6 GiB), `per_layer_token_embd.weight` (`13.1 GB`) stays lazy-read on disk (`0 GB` RAM/VRAM), while **~26–28 of 40 MoE layers + all 41 attention/DeltaNet layers** stay resident on **Metal GPU**. Only the remaining **~12–14 MoE layers** stream on demand from NVMe through demand-paged virtual slots (`MAP_ANON` + `MADV_FREE`) with background co-activation prefetching.
-3. **`1024/1024` Hybrid Prefill Batching**: Raising hybrid expert-streaming prefill from `512/256` to `1024/1024` and coalescing sequential SSD `pread`s on dense prefill chunks (`n_tokens >= 64`) pushed Qwen 4 32K–40K prefill from `~34 tok/s` to **`56–68 tok/s`**.
-4. **Context-Independent Persistent Disk KV Prefix Cache (`~/.hypura/kv_cache/`)**: Automatically detects the system + tool-definitions boundary and saves `llama_state_seq_save_file` snapshots keyed independently of dynamic `n_ctx`. On my real 22-tool coding-agent workflow (**35,649 tokens**), Turn 2 restores **34,686 / 35,649 cached prefix tokens in `177 ms`**.
-5. **Lossless Prompt-Lookup N-gram Speculative Decoding (0 MB extra VRAM)**: On models that fit fully on Metal, `Devstral-Small-2-24B-Instruct-2512` (Q4_K_M) jumped from `15.9 tok/s` → **`33.1 tok/s`** (**2.08× faster**, 66% acceptance on coding tasks).
-6. **Native macOS Menu Bar App (`⌘D` Dashboard, `⌘L` Live Logs, Keep-on-Top, LAN toggle & Live SSE Prefill Progress)**: Streams live prefill progress (`hypura_status` JSON + `[Hypura]` lines in `delta.reasoning_content`), includes per-model profiles (`4K–256K` ctx, KV quant, reasoning effort), smart overflow trimming, and `libmtmd` vision (`image_url` + `mmproj*.gguf`).
+### Key fixes in v0.3.8
+- **Active Thinking Budget Cap**: Caps runaway `<think>` loops (`low=1024`, `medium=2048`, `high=4096`, or custom/UI setting) by injecting the model's exact closing control sequence (`</think>`, `<channel|>`, `<|eom|>`) directly into the KV cache & SSE stream so it always finishes the actual output.
+- **`ubatch=2048` in Settings UI**: Cut Qwen 4 35K cold prefill in half (`633.9s` → `312.7s`, **2.03× faster**).
+- **Pre-suffix Multi-Turn Disk KV Cache**: Restores 35K–47K-token tool prompts in `91–175 ms` even across server restarts or when clients strip `<think>` from history.
+- **DRY N-gram Sampler + Periodic Loop Guard**: Eliminates infinite JSON/array repetition loops.
 
-### Verified Benchmarks (Mac mini M4 Pro, 24 GB Unified Memory)
-| Model | Size | Mode | Speed |
-| :--- | :---: | :--- | :--- |
-| `gemma4-text:26b-a4b-it-qat` | 13.4 GB | Full Metal (`swa_full=false`) | **377–1,405 tok/s** prefill / **38–55 tok/s** gen (`0.33s` cached turn) |
-| `Devstral-Small-2-24B-Instruct-2512` | 14.3 GB | Full Metal + N-gram Spec | **33.1 tok/s** (15.9 base) |
-| `Qwen4-35B-A3B` (`Q4_K_M`) | 33.6 GB | Hybrid Metal+NVMe | **56–68 tok/s** prefill / **9–13.8 tok/s** gen (`177 ms` Disk KV restore) |
-| `qwen3.8:27b` | 15.7 GB | Full Metal | **14–17 tok/s** |
-
-- **Repo**: https://github.com/lschaffer/hypura
-- **Signed & Notarized macOS `.dmg` (`v0.3.4`)**: https://github.com/lschaffer/hypura/releases/latest
-- **Homebrew (Apple Silicon)**: `brew tap lschaffer/tap && brew trust lschaffer/tap && brew install --cask lschaffer/tap/hypura`
-- Works directly with your existing `~/.ollama/models` folder, or pull GGUFs from Hugging Face / Ollama Registry via `hypura pull`.
-
-Happy to answer any questions about `swa_full=false`, the Metal/NVMe virtual-slot pool, `MADV_FREE` eviction, or Disk KV caching!
+- **macOS (Metal, notarized `.dmg` + Homebrew)**: https://github.com/lschaffer/hypura (`brew tap lschaffer/tap && brew trust lschaffer/tap && brew install --cask lschaffer/tap/hypura`)
+- **Windows & Linux (Vulkan)**: https://github.com/lschaffer/hypura_vk
+- **Full benchmark + script**: https://github.com/lschaffer/hypura/blob/main/docs/LIVE_BENCHMARK_24GB_M4_PRO.md
+- **Live Muse Glimmer 1.5 64K demo**: https://thiescloud.com/thiesai/cumulusai/cumulusai_hypura_muse.mp4
 ```
 
 ---
 
-## 4. X / Twitter & LinkedIn Short Post
+## 7. YouTube Video Description Template (Top 3 Lines = Google SEO Gold)
 
 ```text
-Just shipped Hypura v0.3.4 — an open-source, Apple-notarized local LLM engine & menu bar app for Apple Silicon (M1–M6).
+⚡ Hypura (macOS Apple Silicon / Metal): https://github.com/lschaffer/hypura
+🌋 Hypura VK (Windows & Linux / Vulkan): https://github.com/lschaffer/hypura_vk
+📊 Full 24 GB M4 Pro Benchmark (Gemma 4 vs Qwen 4 vs Muse Glimmer 1.5): https://github.com/lschaffer/hypura/blob/main/docs/LIVE_BENCHMARK_24GB_M4_PRO.md
 
-Verified on a 24 GB Mac mini M4 Pro:
-• Gemma 4 26B @ 48K ctx: compact SWA KV (5,100 → 212.5 MiB) = 11.8× faster prefill (377–1,405 tok/s), 38.3 tok/s gen, 0.33s cached turns
-• 33.6 GB Qwen 4 35B-A3B (56.4B params): 56–68 tok/s prefill, 9–13.8 tok/s gen, 177ms Disk KV restore for 35K-token tool prompts
-• Devstral-Small-2-24B: 33.1 tok/s via lossless N-gram speculative decoding (0 MB extra VRAM)
-• Live SSE prefill progress, Keep-on-Top Dashboard/Logs, LAN toggle & drop-in OpenAI/Ollama API
-
-Install:
+Install on Apple Silicon (signed & Apple-notarized):
 brew tap lschaffer/tap && brew trust lschaffer/tap && brew install --cask lschaffer/tap/hypura
-DMG: https://github.com/lschaffer/hypura/releases/latest
-#LocalLLM #AppleSilicon #llama_cpp #Qwen4 #Gemma4 #MCP #Rust
+
+Drop-in OpenAI (/v1/*) & Ollama (/api/*) local LLM server with GPU->RAM->NVMe streaming, 91–175 ms Disk KV prefix cache, compact SWA KV (swa_full=false), Active Thinking Budget Cap, and native tool calling for Qwen 4, Gemma 4, Muse Glimmer 1.5, and Devstral.
+
+#LocalLLM #AppleSilicon #Vulkan #llama_cpp #Qwen4 #Gemma4 #MuseGlimmer #MCP #Hypura
+```
+
+---
+
+## 8. X / Twitter & LinkedIn Short Post
+
+```text
+Just shipped Hypura v0.3.8 (macOS Metal, Apple-notarized) — plus Hypura VK (Vulkan for Windows & Linux)!
+
+Live 24 GB M4 Pro benchmarks (22 MCP tools, 35K–43K prompts):
+• Gemma 4 26B (swa_full=false): 372 tok/s prefill, 91ms Disk KV restore, 36–55 tok/s gen
+• 33.6 GB Qwen 4 35B-A3B (Hybrid Metal+NVMe, ubatch=2048): 111.6 tok/s prefill, 175ms Disk KV, up to 19.1 tok/s gen & quiet fan
+• Muse Glimmer 1.5 30B (native ATEM, 64K ctx): 525 MiB KV, 102ms Disk KV, 12.7 tok/s gen
+• New in v0.3.8: Active Thinking Budget Cap (injects </think> into KV cache at 512/1K/2K/4K so reasoning models never loop forever)
+
+macOS (Metal): https://github.com/lschaffer/hypura
+Windows/Linux (Vulkan): https://github.com/lschaffer/hypura_vk
+#LocalLLM #AppleSilicon #Vulkan #llama_cpp #Qwen4 #Gemma4 #MCP #Rust
 ```
