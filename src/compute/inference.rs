@@ -1776,6 +1776,7 @@ pub fn generate_from_loaded(
         let mut thinking_budget_forced = false;
         let mut force_close_seq: Option<&'static str> = None;
         let mut generated_token_ids: Vec<i32> = Vec::with_capacity(256);
+        let mut utf8_decoder = Utf8TokenDecoder::new();
 
         let emit_and_check_stop = |token_id: i32,
                                    n_gen: &mut u32,
@@ -1783,11 +1784,19 @@ pub fn generate_from_loaded(
                                    gen_ids: &mut Vec<i32>,
                                    think_used: &mut u32,
                                    think_forced: bool,
-                                   pending_close: &mut Option<&'static str>|
+                                   pending_close: &mut Option<&'static str>,
+                                   utf8_dec: &mut Utf8TokenDecoder|
          -> bool {
             let is_eog = loaded.model.is_eog(token_id);
             let is_control = loaded.model.is_control(token_id);
-            let piece = loaded.model.token_to_piece(token_id);
+            let raw_bytes = loaded.model.token_to_bytes(token_id);
+            let mut piece = utf8_dec.push_bytes(&raw_bytes);
+            if is_eog {
+                let tail = utf8_dec.flush();
+                if !tail.is_empty() {
+                    piece.push_str(&tail);
+                }
+            }
 
             *n_gen += 1;
             gen_ids.push(token_id);
@@ -1896,6 +1905,7 @@ pub fn generate_from_loaded(
                 &mut thinking_tokens_used,
                 thinking_budget_forced,
                 &mut force_close_seq,
+                &mut utf8_decoder,
             );
             let mut pending_token: Option<i32> = if stopped { None } else { Some(first_tok) };
 
@@ -1934,7 +1944,13 @@ pub fn generate_from_loaded(
                         session.tokens.extend_from_slice(&close_toks);
                         generated_token_ids.extend_from_slice(&close_toks);
                         n_generated = n_generated.saturating_add(close_toks.len() as u32);
-                        generated_text.push_str(closer);
+                        let flushed = utf8_decoder.flush();
+                        let close_emit = if flushed.is_empty() {
+                            closer.to_string()
+                        } else {
+                            format!("{flushed}{closer}")
+                        };
+                        generated_text.push_str(&close_emit);
 
                         let elapsed = gen_start.elapsed().as_secs_f64();
                         let tok_per_sec = if elapsed > 0.0 {
@@ -1952,7 +1968,7 @@ pub fn generate_from_loaded(
                         );
                         if token_tx
                             .send(GeneratedToken {
-                                text: closer.to_string(),
+                                text: close_emit,
                                 token_id: *close_toks.last().unwrap_or(&0),
                                 tok_per_sec,
                                 is_eog: false,
@@ -1980,6 +1996,7 @@ pub fn generate_from_loaded(
                         &mut thinking_tokens_used,
                         thinking_budget_forced,
                         &mut force_close_seq,
+                        &mut utf8_decoder,
                     ) {
                         stopped = true;
                     } else {
@@ -2033,6 +2050,7 @@ pub fn generate_from_loaded(
                             &mut thinking_tokens_used,
                             thinking_budget_forced,
                             &mut force_close_seq,
+                            &mut utf8_decoder,
                         ) {
                             stopped = true;
                         } else {
@@ -2068,6 +2086,7 @@ pub fn generate_from_loaded(
                             &mut thinking_tokens_used,
                             thinking_budget_forced,
                             &mut force_close_seq,
+                            &mut utf8_decoder,
                         );
                         if sampled == draft_tok && !should_stop {
                             // Draft accepted — already decoded at `start_pos + 1 + i`
@@ -2117,6 +2136,7 @@ pub fn generate_from_loaded(
                             &mut thinking_tokens_used,
                             thinking_budget_forced,
                             &mut force_close_seq,
+                            &mut utf8_decoder,
                         ) {
                             stopped = true;
                         } else {
@@ -2140,6 +2160,7 @@ pub fn generate_from_loaded(
                         &mut thinking_tokens_used,
                         thinking_budget_forced,
                         &mut force_close_seq,
+                        &mut utf8_decoder,
                     ) {
                         stopped = true;
                     } else {
@@ -2529,13 +2550,21 @@ pub fn generate_blocking(
     let mut n_generated: u32 = 0;
     let loop_window = loop_detect_window();
     let mut generated_token_ids: Vec<i32> = Vec::with_capacity(256);
+    let mut utf8_decoder = Utf8TokenDecoder::new();
     let gen_start = Instant::now();
 
     for _ in 0..config.sampling.max_tokens {
         let token_id = sampler.sample(&mut ctx, -1);
         let is_eog = model.is_eog(token_id);
         let is_control = model.is_control(token_id);
-        let piece = model.token_to_piece(token_id);
+        let raw_bytes = model.token_to_bytes(token_id);
+        let mut piece = utf8_decoder.push_bytes(&raw_bytes);
+        if is_eog {
+            let tail = utf8_decoder.flush();
+            if !tail.is_empty() {
+                piece.push_str(&tail);
+            }
+        }
 
         n_generated += 1;
         generated_token_ids.push(token_id);
@@ -3069,13 +3098,21 @@ pub fn generate_with_nvme_scheduling(
     let mut n_generated: u32 = 0;
     let loop_window = loop_detect_window();
     let mut generated_token_ids: Vec<i32> = Vec::with_capacity(256);
+    let mut utf8_decoder = Utf8TokenDecoder::new();
     let gen_start = Instant::now();
 
     for _ in 0..config.sampling.max_tokens {
         let token_id = sampler.sample(&mut ctx, -1);
         let is_eog = model.is_eog(token_id);
         let is_control = model.is_control(token_id);
-        let piece = model.token_to_piece(token_id);
+        let raw_bytes = model.token_to_bytes(token_id);
+        let mut piece = utf8_decoder.push_bytes(&raw_bytes);
+        if is_eog {
+            let tail = utf8_decoder.flush();
+            if !tail.is_empty() {
+                piece.push_str(&tail);
+            }
+        }
 
         n_generated += 1;
         generated_token_ids.push(token_id);

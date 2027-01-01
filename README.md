@@ -10,19 +10,19 @@
 
 [![Latest Release](https://img.shields.io/github/v/release/lschaffer/hypura?style=for-the-badge&color=ec6607)](https://github.com/lschaffer/hypura/releases/latest)
 [![Platform](https://img.shields.io/badge/macOS-Apple%20Silicon%20(M1%E2%80%93M6)-black?style=for-the-badge&logo=apple)](https://github.com/lschaffer/hypura/releases/latest)
-[![Windows & Linux Vulkan](https://img.shields.io/badge/Windows%20%26%20Linux-Vulkan%20(hypura__vk)-dc2626?style=for-the-badge&logo=vulkan)](https://github.com/lschaffer/hypura_vk)
+[![Windows & Linux Vulkan/CUDA](https://img.shields.io/badge/Windows%20%26%20Linux-Vulkan%20%2B%20CUDA%20(hypura__vk)-dc2626?style=for-the-badge&logo=vulkan)](https://github.com/lschaffer/hypura_vk)
 [![Notarized](https://img.shields.io/badge/Apple-Signed%20%26%20Notarized-2ea44f?style=for-the-badge)](https://github.com/lschaffer/hypura/releases/latest)
 [![API](https://img.shields.io/badge/API-OpenAI%20%2B%20Ollama-2563eb?style=for-the-badge)](#http-server-openai--ollama-compatible)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](LICENSE)
 
 > **Run 33.6 GiB `Qwen4-35B-A3B` (56.4B params) on a 24 GB Mac mini M4 Pro at `111.6 tok/s` prefill (`ubatch=2048`), up to `19.1 tok/s` generation, and `91–175 ms` Disk KV restore for 35K–42K-token tool prompts** — in a native, notarized macOS Menu Bar app.
 >
-> **[⬇ Download Latest Notarized macOS Installer (`.dmg`)](https://github.com/lschaffer/hypura/releases/latest)** &nbsp;|&nbsp; **[📊 Live 24 GB M4 Pro Benchmark (`Gemma 4` vs `Qwen 4` vs `Muse Glimmer 1.5`)](docs/LIVE_BENCHMARK_24GB_M4_PRO.md)** &nbsp;|&nbsp; **[🪟🐧 Windows & Linux Vulkan (`hypura_vk`)](https://github.com/lschaffer/hypura_vk)**
+> **[⬇ Download Latest Notarized macOS Installer (`.dmg`)](https://github.com/lschaffer/hypura/releases/latest)** &nbsp;|&nbsp; **[📊 Live 24 GB M4 Pro Benchmark (`Gemma 4` vs `Qwen 4` vs `Muse Glimmer 1.5`)](docs/LIVE_BENCHMARK_24GB_M4_PRO.md)** &nbsp;|&nbsp; **[🪟🐧 Windows & Linux Vulkan/CUDA (`hypura_vk`)](https://github.com/lschaffer/hypura_vk)**
 
 | Platform | GPU Backend | Repository |
 | :--- | :--- | :--- |
 | **macOS (Apple Silicon M1–M6)** | Metal + Accelerate AMX | **[`lschaffer/hypura`](https://github.com/lschaffer/hypura)** *(this repo — notarized `.dmg` & Homebrew Cask)* |
-| **Windows & Linux (NVIDIA / AMD / Intel)** | Vulkan | **[`lschaffer/hypura_vk`](https://github.com/lschaffer/hypura_vk)** *(Hypura VK — in development)* |
+| **Windows & Linux (NVIDIA / AMD / Intel)** | Vulkan & CUDA | **[`lschaffer/hypura_vk`](https://github.com/lschaffer/hypura_vk)** *(Hypura VK — published, tested on CUDA & Vulkan GPUs)* |
 
 > [!NOTE]
 > **Transparency / Development Model:** The code in this fork is authored by AI coding agents (**Antigravity**), while architecture decisions, hardware benchmarking, real-world testing, code signing/notarization, and releases are **directed, verified, and maintained by a human**.

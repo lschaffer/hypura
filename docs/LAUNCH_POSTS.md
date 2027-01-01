@@ -1,6 +1,6 @@
-# Hypura v0.3.8 + Hypura VK (Vulkan) — Launch & Promotion Kit
+# Hypura v0.3.8 + Hypura VK (Vulkan & CUDA) — Launch & Promotion Kit
 
-Ready-to-paste posts grounded in verified benchmarks on Apple Silicon (24 GB Mac mini M4 Pro) and cross-linking **Hypura** (`macOS / Metal`) with **Hypura VK** (`Windows & Linux / Vulkan`).
+Ready-to-paste posts grounded in verified benchmarks on Apple Silicon (24 GB Mac mini M4 Pro) and cross-linking **Hypura** (`macOS / Metal`) with **Hypura VK** (`Windows & Linux / Vulkan & CUDA`).
 
 ---
 
@@ -12,11 +12,11 @@ Ready-to-paste posts grounded in verified benchmarks on Apple Silicon (24 GB Mac
   `apple-silicon local-llm llama-cpp metal moe macos ollama-alternative mcp qwen4 gemma4 muse-glimmer rust speculative-decoding openai-compatible nvme gguf coding-agent`
 - **Social Preview Image**: [docs/images/hypura-dashboard.jpg](images/hypura-dashboard.jpg)
 
-### B. `lschaffer/hypura_vk` (Windows & Linux / Vulkan)
-- **Description**: `Hypura VK — Cross-platform Vulkan edition of Hypura for Windows & Linux (NVIDIA, AMD, Intel). Storage-tier-aware local LLM engine (GPU -> RAM -> NVMe) with OpenAI/Ollama APIs, Disk KV cache & tool calling.`
+### B. `lschaffer/hypura_vk` (Windows & Linux / Vulkan & CUDA)
+- **Description**: `Hypura VK — Cross-platform Vulkan & CUDA edition of Hypura for Windows & Linux (NVIDIA, AMD, Intel). Storage-tier-aware local LLM engine (GPU -> RAM -> NVMe) with OpenAI/Ollama APIs, Disk KV cache & tool calling.`
 - **Topics**:
-  `vulkan local-llm llama-cpp windows linux amd nvidia intel moe nvme ollama-alternative openai-compatible rust gguf mcp coding-agent hypura`
-- **Tip**: Always write **"Hypura VK (Vulkan for Windows & Linux)"** in the README H1 and GitHub Release titles so search engines index it for Vulkan LLM inference instead of confusing `vk` with VKontakte.
+  `vulkan cuda local-llm llama-cpp windows linux amd nvidia intel moe nvme ollama-alternative openai-compatible rust gguf mcp coding-agent hypura`
+- **Tip**: Always write **"Hypura VK (Vulkan & CUDA for Windows & Linux)"** in the README H1 and GitHub Release titles so search engines index it for Vulkan/CUDA LLM inference instead of confusing `vk` with VKontakte.
 
 ---
 
@@ -34,7 +34,7 @@ Hypura v0.3.8 (macOS Metal) & Hypura VK (Windows/Linux Vulkan): Storage-tier-awa
 Hi everyone — sharing two related Rust + vendored `llama.cpp` (`80d05b1e6`) projects built to make large 2026 agentic / multi-tool models (26B–56B MoE + dense) practical on consumer 16–24 GB hardware:
 
 - **macOS (Apple Silicon / Metal):** [lschaffer/hypura](https://github.com/lschaffer/hypura) — native notarized macOS Menu Bar app (`.dmg` + Homebrew Cask) & CLI
-- **Windows & Linux (Vulkan — NVIDIA/AMD/Intel):** [lschaffer/hypura_vk](https://github.com/lschaffer/hypura_vk) *(in development)*
+- **Windows & Linux (Vulkan & CUDA — NVIDIA/AMD/Intel):** [lschaffer/hypura_vk](https://github.com/lschaffer/hypura_vk) *(published, tested on CUDA & Vulkan GPUs)*
 
 *(Full transparency: code is authored with AI coding agents while I direct architecture, benchmark on real hardware, test multi-turn MCP workflows, and maintain signed releases.)*
 
@@ -76,7 +76,7 @@ https://github.com/lschaffer/hypura
 
 ### First Comment (Technical Systems Breakdown)
 ```text
-Hi HN — I maintain Hypura (macOS Apple Silicon / Metal: https://github.com/lschaffer/hypura) and am also working on a Windows & Linux Vulkan version, Hypura VK (in development: https://github.com/lschaffer/hypura_vk) — built in Rust over vendored llama.cpp (80d05b1e6) with a native AppKit Menu Bar UI, drop-in OpenAI (/v1/*) and Ollama (/api/*) APIs, and Apple Developer ID notarization. (Full transparency: code is written with AI coding agents while I direct architecture, benchmark on real hardware, and maintain releases.)
+Hi HN — I maintain Hypura (macOS Apple Silicon / Metal: https://github.com/lschaffer/hypura) and its Windows & Linux Vulkan/CUDA edition, Hypura VK (https://github.com/lschaffer/hypura_vk) — built in Rust over vendored llama.cpp (80d05b1e6) with a native AppKit Menu Bar UI, drop-in OpenAI (/v1/*) and Ollama (/api/*) APIs, and Apple Developer ID notarization. (Full transparency: code is written with AI coding agents while I direct architecture, benchmark on real hardware, and maintain releases.)
 
 Five concrete bottlenecks we hit running real 22-tool, 35K–64K-context agentic workloads on a 24 GB Mac mini M4 Pro (Metal recommendedMaxWorkingSetSize ~19.07 GB) — and what solved them:
 
@@ -102,7 +102,7 @@ https://github.com/lschaffer/hypura/blob/main/docs/LIVE_BENCHMARK_24GB_M4_PRO.md
 
 Install on Apple Silicon:
   brew tap lschaffer/tap && brew trust lschaffer/tap && brew install --cask lschaffer/tap/hypura
-Or Windows/Linux (Vulkan, in development):
+Or Windows/Linux (Vulkan & CUDA):
   https://github.com/lschaffer/hypura_vk
 
 Happy to answer questions on Metal/Vulkan memory placement, swa_full=false, Disk KV prefix caching, or thinking-budget KV injection!
@@ -127,7 +127,7 @@ Running modern 26B–56B agentic coding models with 22+ MCP tools and 48K–64K 
 4. **Reasoning overthinking loops** (burning 6,000+ `<think>` tokens before writing the answer)
 5. **Degenerate repetition loops** in large structured JSON / UI outputs
 
-That's why I built **[Hypura](https://github.com/lschaffer/hypura)** (Apple Silicon / Metal — signed & notarized macOS Menu Bar app + Homebrew Cask) and started **[Hypura VK](https://github.com/lschaffer/hypura_vk)** (a **Vulkan** edition for Windows & Linux, currently in development).
+That's why I built **[Hypura](https://github.com/lschaffer/hypura)** (Apple Silicon / Metal — signed & notarized macOS Menu Bar app + Homebrew Cask) and **[Hypura VK](https://github.com/lschaffer/hypura_vk)** (a **Vulkan & CUDA** edition for Windows & Linux, published and tested on CUDA & Vulkan GPUs).
 
 [Paste the benchmark table & 5 findings from docs/LIVE_BENCHMARK_24GB_M4_PRO.md + screenshots docs/images/hypura-dashboard.jpg and docs/images/hypura-disk-kv-live.jpg + embed your YouTube demos.]
 ```
@@ -175,7 +175,7 @@ I benchmarked three of the best 2026 local tool-calling models head-to-head on a
 - **DRY N-gram Sampler + Periodic Loop Guard**: Eliminates infinite JSON/array repetition loops.
 
 - **macOS (Metal, notarized `.dmg` + Homebrew)**: https://github.com/lschaffer/hypura (`brew tap lschaffer/tap && brew trust lschaffer/tap && brew install --cask lschaffer/tap/hypura`)
-- **Windows & Linux (Vulkan, in development)**: https://github.com/lschaffer/hypura_vk
+- **Windows & Linux (Vulkan & CUDA)**: https://github.com/lschaffer/hypura_vk
 - **Full benchmark + script**: https://github.com/lschaffer/hypura/blob/main/docs/LIVE_BENCHMARK_24GB_M4_PRO.md
 - **Live Muse Glimmer 1.5 64K demo**: https://thiescloud.com/thiesai/cumulusai/cumulusai_hypura_muse.mp4
 ```
@@ -186,7 +186,7 @@ I benchmarked three of the best 2026 local tool-calling models head-to-head on a
 
 ```text
 ⚡ Hypura (macOS Apple Silicon / Metal): https://github.com/lschaffer/hypura
-🌋 Hypura VK (Windows & Linux / Vulkan — in development): https://github.com/lschaffer/hypura_vk
+🌋 Hypura VK (Windows & Linux / Vulkan & CUDA): https://github.com/lschaffer/hypura_vk
 📊 Full 24 GB M4 Pro Benchmark (Gemma 4 vs Qwen 4 vs Muse Glimmer 1.5): https://github.com/lschaffer/hypura/blob/main/docs/LIVE_BENCHMARK_24GB_M4_PRO.md
 
 Install on Apple Silicon (signed & Apple-notarized):
@@ -202,7 +202,7 @@ Drop-in OpenAI (/v1/*) & Ollama (/api/*) local LLM server with GPU->RAM->NVMe st
 ## 8. X / Twitter & LinkedIn Short Post
 
 ```text
-Just shipped Hypura v0.3.8 (macOS Metal, Apple-notarized) — plus Hypura VK (Vulkan for Windows & Linux, in development)!
+Just shipped Hypura v0.3.8 (macOS Metal, Apple-notarized) — plus Hypura VK (Vulkan & CUDA for Windows & Linux)!
 
 Live 24 GB M4 Pro benchmarks (22 MCP tools, 35K–43K prompts):
 • Gemma 4 26B (swa_full=false): 372 tok/s prefill, 91ms Disk KV restore, 36–55 tok/s gen
@@ -211,6 +211,6 @@ Live 24 GB M4 Pro benchmarks (22 MCP tools, 35K–43K prompts):
 • New in v0.3.8: Active Thinking Budget Cap (injects </think> into KV cache at 512/1K/2K/4K so reasoning models never loop forever)
 
 macOS (Metal): https://github.com/lschaffer/hypura
-Windows/Linux (Vulkan, in development): https://github.com/lschaffer/hypura_vk
+Windows/Linux (Vulkan & CUDA): https://github.com/lschaffer/hypura_vk
 #LocalLLM #AppleSilicon #Vulkan #llama_cpp #Qwen4 #Gemma4 #MCP #Rust
 ```

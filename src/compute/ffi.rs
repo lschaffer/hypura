@@ -264,8 +264,13 @@ impl LlamaModel {
         tokens
     }
 
-    /// Convert a token ID to its text piece.
-    pub fn token_to_piece(&self, token: i32) -> String {
+    /// Convert a token ID to its raw UTF-8 byte piece without lossy replacement.
+    ///
+    /// BPE tokenizers frequently split 3–4 byte UTF-8 characters (emojis like `🥇`/`🌡️`,
+    /// CJK, accented symbols) across multiple consecutive tokens. Feed these bytes through
+    /// [`Utf8TokenDecoder`] when streaming tokens so split multi-byte characters reassemble
+    /// cleanly instead of turning into `\u{FFFD}` (`` / `<?>`).
+    pub fn token_to_bytes(&self, token: i32) -> Vec<u8> {
         let mut buf = vec![0u8; 128];
         let n = unsafe {
             hypura_sys::llama_token_to_piece(
@@ -294,7 +299,12 @@ impl LlamaModel {
         } else {
             buf.truncate(n as usize);
         }
-        String::from_utf8_lossy(&buf).to_string()
+        buf
+    }
+
+    /// Convert a token ID to its text piece (lossy on standalone incomplete UTF-8 fragments).
+    pub fn token_to_piece(&self, token: i32) -> String {
+        String::from_utf8_lossy(&self.token_to_bytes(token)).into_owned()
     }
 
     /// Apply a chat template to a series of `(role, content)` message tuples using llama.cpp's
@@ -376,6 +386,74 @@ impl Drop for LlamaModel {
         if !self.ptr.is_null() {
             unsafe { hypura_sys::llama_model_free(self.ptr) }
         }
+    }
+}
+
+/// Streaming UTF-8 decoder that buffers incomplete multi-byte sequences across
+/// consecutive BPE tokens (e.g. 4-byte emojis `🥇`, `🌡️`, `✅` split into 2–4 tokens)
+/// so they reassemble into valid Unicode instead of turning into `\u{FFFD}` (``).
+#[derive(Debug, Default, Clone)]
+pub struct Utf8TokenDecoder {
+    pending: Vec<u8>,
+}
+
+impl Utf8TokenDecoder {
+    pub fn new() -> Self {
+        Self {
+            pending: Vec::with_capacity(16),
+        }
+    }
+
+    /// Append raw token bytes and return all complete valid UTF-8 prefix text.
+    /// Trailing incomplete multi-byte UTF-8 prefixes stay buffered until the next token.
+    pub fn push_bytes(&mut self, bytes: &[u8]) -> String {
+        if bytes.is_empty() && self.pending.is_empty() {
+            return String::new();
+        }
+        self.pending.extend_from_slice(bytes);
+        let mut out = String::new();
+
+        while !self.pending.is_empty() {
+            match std::str::from_utf8(&self.pending) {
+                Ok(valid) => {
+                    out.push_str(valid);
+                    self.pending.clear();
+                    break;
+                }
+                Err(e) => {
+                    let valid_up_to = e.valid_up_to();
+                    if valid_up_to > 0 {
+                        if let Ok(valid) = std::str::from_utf8(&self.pending[..valid_up_to]) {
+                            out.push_str(valid);
+                        }
+                        self.pending.drain(..valid_up_to);
+                    }
+                    match e.error_len() {
+                        None => {
+                            // Incomplete UTF-8 sequence at buffer tail — wait for next token.
+                            break;
+                        }
+                        Some(invalid_len) => {
+                            // Truly invalid byte sequence in the middle — emit replacement char and continue.
+                            out.push('\u{FFFD}');
+                            let drain_len = invalid_len.min(self.pending.len());
+                            self.pending.drain(..drain_len);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Flush any leftover trailing incomplete bytes at end-of-stream.
+    pub fn flush(&mut self) -> String {
+        if self.pending.is_empty() {
+            return String::new();
+        }
+        let s = String::from_utf8_lossy(&self.pending).into_owned();
+        self.pending.clear();
+        s
     }
 }
 
@@ -930,5 +1008,32 @@ mod tests {
         let formatted = String::from_utf8(buf).unwrap();
         assert!(formatted.contains("<|im_start|>user\nhello world<|im_end|>"));
         assert!(formatted.contains("<|im_start|>assistant\n"));
+    }
+
+    #[test]
+    fn test_utf8_token_decoder_reassembles_split_emojis_and_multibyte_chars() {
+        let mut dec = Utf8TokenDecoder::new();
+
+        // 4-byte emoji `🥇` (F0 9F A5 87) split across 3 BPE tokens
+        let medal = "🥇".as_bytes();
+        assert_eq!(medal.len(), 4);
+        assert_eq!(dec.push_bytes(&medal[0..2]), "");
+        assert_eq!(dec.push_bytes(&medal[2..3]), "");
+        assert_eq!(dec.push_bytes(&medal[3..4]), "🥇");
+
+        // Emoji with variation selector `🌡️` (U+1F321 + U+FE0F) split byte-by-byte
+        let mut assembled = String::new();
+        for &b in "Temp: 🌡️ 1,8 °C ✅".as_bytes() {
+            assembled.push_str(&dec.push_bytes(&[b]));
+        }
+        assembled.push_str(&dec.flush());
+        assert_eq!(assembled, "Temp: 🌡️ 1,8 °C ✅");
+        assert!(!assembled.contains('\u{FFFD}'));
+
+        // Truly invalid byte in middle emits U+FFFD but preserves following valid emoji
+        let mut bad_then_good = vec![0xFF];
+        bad_then_good.extend_from_slice("🚀".as_bytes());
+        assert_eq!(dec.push_bytes(&bad_then_good), "\u{FFFD}🚀");
+        assert_eq!(dec.flush(), "");
     }
 }
