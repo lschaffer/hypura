@@ -4,6 +4,24 @@ All notable changes to the **Hypura** project are documented in this file.
 
 ---
 
+## [0.3.9] - 2027-01-01
+
+### 🐛 UTF-8 / Emoji Reassembly, Streamed `reasoning_content`, True OpenAI Penalties & Context-Growth KV Preservation
+* **Streaming UTF-8 / Emoji Reassembly & Stream-Filter Char-Boundary Fix** (`src/compute/ffi.rs`, `src/compute/inference.rs`, `src/server/streaming.rs`):
+  * Added `LlamaModel::token_to_bytes` + `Utf8TokenDecoder` across all inference loops so 3–4 byte UTF-8 characters and emojis split across consecutive BPE tokens (`🥇`, `🌡️`, `✅`, umlauts) reassemble cleanly instead of turning into `\u{FFFD}` (`<?>`).
+  * Fixed a UTF-8 char-boundary panic in `ChatStreamFilter` (`trailing_holdback_len`, `InThought`, `StreamingProse`) when multi-byte characters landed on a holdback slice boundary.
+* **Live & Non-Streaming `reasoning_content` + Unclosed `<think>` Protection** (`src/server/streaming.rs`, `src/server/chat.rs`, `src/server/openai_types.rs`, `src/server/routes.rs`):
+  * Streams model thought channels (`<think>`, `<|channel>thought`, `<|channel|>analysis`, `[THINK]`, Muse `to=self<|message|>`, etc.) incrementally into `delta.reasoning_content` and populates `message.reasoning_content` on non-streaming replies.
+  * Unclosed thought blocks (e.g., if `max_tokens` is hit mid-thought) now flush cleanly to `reasoning_content` and never leak unfinished thinking into `content`.
+* **True OpenAI Penalties, `repeat_penalty = 1.0` Default & Per-Model Profile Sampling** (`src/compute/ffi.rs`, `src/server/openai_types.rs`, `src/server/profiles.rs`, `src/server/routes.rs`):
+  * Wired real `presence_penalty` and `frequency_penalty` into `llama_sampler_init_penalties`, lowered default `repeat_penalty` from `1.1` → `1.0` (preserving HTML tables, JSON, and code formatting alongside DRY), added `top_k`, `min_p`, and `repeat_penalty` request fields, and added per-model sampling defaults in `~/.hypura/profiles.json`.
+* **GGUF Metadata-Driven SWA & Hybrid Recurrent/SSM GPU Budgeting** (`src/model/metadata.rs`, `src/compute/inference.rs`):
+  * Reads `full_attention_interval`, `attention.sliding_window`, and `ssm.*` / `recurrent_layers` directly from GGUF metadata so `compute_gpu_budget` computes exact compact SWA KV sizes (`swa_full=false`) and hybrid layer ratios automatically for new model families.
+* **Preserve KV Cache Across Dynamic Context Growth** (`src/compute/ffi.rs`, `src/compute/inference.rs`):
+  * Switched in-memory `StateCheckpoint` and context-growth handoff to context-size-independent `llama_state_seq_get_data` / `llama_state_seq_set_data` (`save_seq_state_to_memory` / `load_seq_state_from_memory`) with `32K` growth buckets above `64K`, preserving the cached prefix when multi-turn conversations grow across `n_ctx` steps.
+
+---
+
 ## [0.3.8] - 2026-12-22
 
 ### 🧠 Active Thinking Budget Cap, Full Client Thinking-Off Support & Higher Default `max_tokens`
