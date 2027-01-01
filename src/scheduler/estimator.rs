@@ -204,6 +204,9 @@ mod tests {
             is_moe: false,
             num_experts: None,
             num_experts_used: None,
+            full_attention_interval: None,
+            sliding_window: None,
+            has_ssm_or_recurrent: false,
         };
 
         let kv = estimate_kv_per_token(&metadata);

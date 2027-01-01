@@ -26,6 +26,12 @@ pub struct SamplingParams {
     pub min_p: f32,
     pub repeat_penalty: f32,
     pub repeat_last_n: i32,
+    /// OpenAI-style presence penalty (`0.0` = disabled; positive penalizes tokens that already appeared).
+    #[serde(default)]
+    pub presence_penalty: f32,
+    /// OpenAI-style frequency penalty (`0.0` = disabled; scales penalty by token occurrence count).
+    #[serde(default)]
+    pub frequency_penalty: f32,
     /// DRY (Don't Repeat Yourself) n-gram repetition penalty multiplier (`0.0` = disabled).
     #[serde(default = "default_dry_multiplier")]
     pub dry_multiplier: f32,
@@ -57,8 +63,10 @@ impl Default for SamplingParams {
             top_k: 40,
             top_p: 0.9,
             min_p: 0.05,
-            repeat_penalty: 1.1,
+            repeat_penalty: 1.0,
             repeat_last_n: 64,
+            presence_penalty: 0.0,
+            frequency_penalty: 0.0,
             dry_multiplier: default_dry_multiplier(),
             dry_base: default_dry_base(),
             dry_allowed_length: default_dry_allowed_length(),
@@ -740,6 +748,38 @@ impl LlamaContext {
         Ok(())
     }
 
+    /// Serializes sequence 0's KV/recurrent state into an in-memory buffer via
+    /// `llama_state_seq_get_data`. Unlike full-context state, sequence state only stores
+    /// active prefix cells (`0..n_tokens`) and can be restored into a newly grown context
+    /// with a larger `n_ctx`.
+    pub fn save_seq_state_to_memory(&self) -> anyhow::Result<Vec<u8>> {
+        let size = unsafe { hypura_sys::llama_state_seq_get_size(self.ptr, 0) };
+        if size == 0 {
+            anyhow::bail!("llama_state_seq_get_size returned 0");
+        }
+        let mut buf = vec![0u8; size];
+        let copied = unsafe {
+            hypura_sys::llama_state_seq_get_data(self.ptr, buf.as_mut_ptr(), size, 0)
+        };
+        if copied == 0 {
+            anyhow::bail!("llama_state_seq_get_data returned 0");
+        }
+        buf.truncate(copied);
+        Ok(buf)
+    }
+
+    /// Restores sequence 0's KV/recurrent state from an in-memory buffer created by
+    /// `save_seq_state_to_memory`, including across context growth (`n_ctx_new > n_ctx_old`).
+    pub fn load_seq_state_from_memory(&mut self, data: &[u8]) -> anyhow::Result<()> {
+        let read = unsafe {
+            hypura_sys::llama_state_seq_set_data(self.ptr, data.as_ptr(), data.len(), 0)
+        };
+        if read == 0 {
+            anyhow::bail!("llama_state_seq_set_data returned 0");
+        }
+        Ok(())
+    }
+
     /// Persist sequence 0 KV/recurrent state and its token IDs directly to a disk file
     /// via `llama_state_seq_save_file`. Returns the number of bytes written.
     pub fn save_seq_state_file(&self, path: &Path, tokens: &[i32]) -> anyhow::Result<usize> {
@@ -874,15 +914,18 @@ impl LlamaSampler {
             .unwrap_or(params.dry_multiplier);
 
         unsafe {
-            if params.repeat_penalty > 1.0 {
+            if params.repeat_penalty != 1.0
+                || params.frequency_penalty != 0.0
+                || params.presence_penalty != 0.0
+            {
                 hypura_sys::llama_sampler_chain_add(
                     ptr,
                     hypura_sys::llama_sampler_init_penalties(
                         320_000,
                         params.repeat_last_n,
                         params.repeat_penalty,
-                        0.0,
-                        0.0,
+                        params.frequency_penalty,
+                        params.presence_penalty,
                     ),
                 );
             }

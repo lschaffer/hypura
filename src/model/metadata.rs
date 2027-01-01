@@ -17,6 +17,16 @@ pub struct ModelMetadata {
     pub is_moe: bool,
     pub num_experts: Option<u32>,
     pub num_experts_used: Option<u32>,
+    /// Interval of full-attention layers in hybrid SWA or linear-attention models
+    /// (e.g. `4` for Qwen 3.5/3.8/4, `6` for Gemma 3/4), from GGUF `full_attention_interval`.
+    #[serde(default)]
+    pub full_attention_interval: Option<u32>,
+    /// Sliding-window attention window size (tokens), from GGUF `attention.sliding_window`.
+    #[serde(default)]
+    pub sliding_window: Option<u32>,
+    /// True when GGUF metadata contains SSM / recurrent layer keys (`ssm.*` or `recurrent_layers`).
+    #[serde(default)]
+    pub has_ssm_or_recurrent: bool,
 }
 
 impl ModelMetadata {
@@ -76,6 +86,27 @@ impl ModelMetadata {
 
         let is_moe = num_experts.map_or(false, |n| n > 1);
 
+        let full_attention_interval = gguf
+            .get_u32(&format!("{arch}.full_attention_interval"))
+            .or_else(|| gguf.get_u32("full_attention_interval"));
+
+        let sliding_window = gguf
+            .get_u32(&format!("{arch}.attention.sliding_window"))
+            .or_else(|| gguf.get_u32("attention.sliding_window"))
+            .filter(|&w| w > 0);
+
+        let has_ssm_or_recurrent = [
+            format!("{arch}.ssm.state_size"),
+            format!("{arch}.ssm.conv_kernel"),
+            format!("{arch}.ssm.inner_size"),
+            format!("{arch}.recurrent_layers"),
+            "ssm.state_size".to_string(),
+            "ssm.conv_kernel".to_string(),
+            "recurrent_layers".to_string(),
+        ]
+        .iter()
+        .any(|k| gguf.get_metadata(k).is_some());
+
         // Determine quantization from the dominant tensor type
         let quantization = detect_quantization(gguf);
 
@@ -95,6 +126,9 @@ impl ModelMetadata {
             is_moe,
             num_experts,
             num_experts_used,
+            full_attention_interval,
+            sliding_window,
+            has_ssm_or_recurrent,
         })
     }
 }

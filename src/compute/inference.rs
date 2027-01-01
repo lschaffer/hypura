@@ -1137,21 +1137,59 @@ pub fn generate_from_loaded(
         .as_ref()
         .map_or(true, |s| s.n_ctx < effective_ctx);
 
+    let n_swa = loaded.model.n_swa();
+
     if need_new_ctx {
-        // Release previous Metal KV buffers first so old and new contexts never coexist
-        loaded.cached_session = None;
+        // Carry matching prefix state & context-independent sequence checkpoints across
+        // dynamic context growth (e.g. 32K -> 48K -> 64K) so growing multi-turn agent chats
+        // do not throw away their already-prefilled KV cache.
+        const MAX_CARRY_SEQ_BYTES: usize = 1536 * 1024 * 1024; // 1.5 GiB safety ceiling
+        let mut old_n_ctx: u32 = 0;
+        let mut carried_checkpoints: Vec<StateCheckpoint> = Vec::new();
+        let mut carried_prefix: Option<(Vec<i32>, Vec<u8>)> = None;
+        let carry_start = Instant::now();
+
+        if let Some(mut old_session) = loaded.cached_session.take() {
+            old_n_ctx = old_session.n_ctx;
+            carried_checkpoints = std::mem::take(&mut old_session.checkpoints);
+            if images.is_empty() && old_session.tokens.len() >= 64 {
+                let common_len = old_session
+                    .tokens
+                    .iter()
+                    .zip(tokens.iter())
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                let desired_reuse = common_len.min(tokens.len().saturating_sub(1));
+                if desired_reuse >= 64 {
+                    let kept = old_session.ctx.trim_kv_to_prefix(desired_reuse, n_swa);
+                    old_session.tokens.truncate(kept);
+                    if kept >= 64 {
+                        if let Ok(seq_bytes) = old_session.ctx.save_seq_state_to_memory() {
+                            if seq_bytes.len() <= MAX_CARRY_SEQ_BYTES {
+                                carried_prefix =
+                                    Some((old_session.tokens[..kept].to_vec(), seq_bytes));
+                            }
+                        }
+                    }
+                }
+            }
+            // Drop `old_session` explicitly here so previous Metal KV buffers are freed
+            // BEFORE allocating the larger context.
+            drop(old_session);
+        }
 
         // Pre-allocate up to min(n_ctx_limit, 32768) right from Turn 1 and round larger
-        // allocations to 16K buckets (49152, 65536, 81920, ...) so growing coding-agent
-        // sessions avoid repeated mid-session context teardown + full re-prefill.
+        // allocations to generous buckets (16K steps up to 64K, 32K steps above 64K) so
+        // growing coding-agent sessions minimize context resizes.
         let desired_ctx = effective_ctx.saturating_add(4096);
-        let bucketed_ctx = desired_ctx.div_ceil(16384).saturating_mul(16384);
+        let step = if desired_ctx > 65536 { 32768 } else { 16384 };
+        let bucketed_ctx = desired_ctx.div_ceil(step).saturating_mul(step);
         let alloc_ctx = bucketed_ctx
             .max(n_ctx_limit.min(32768))
             .min(n_ctx_limit)
             .max(effective_ctx);
 
-        let ctx = create_loaded_context(
+        let mut ctx = create_loaded_context(
             loaded,
             alloc_ctx,
             n_batch,
@@ -1160,11 +1198,39 @@ pub fn generate_from_loaded(
             op_offload,
         )?;
 
+        let mut restored_tokens = Vec::new();
+        if let Some((prefix_toks, seq_bytes)) = carried_prefix {
+            let seq_mib = seq_bytes.len() as f64 / (1024.0 * 1024.0);
+            match ctx.load_seq_state_from_memory(&seq_bytes) {
+                Ok(()) => {
+                    tracing::info!(
+                        "Preserved {}/{} KV prefix tokens across context growth ({} -> {} tokens, {:.1} MiB) in {}ms",
+                        prefix_toks.len(),
+                        tokens.len(),
+                        old_n_ctx,
+                        alloc_ctx,
+                        seq_mib,
+                        carry_start.elapsed().as_millis()
+                    );
+                    restored_tokens = prefix_toks;
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "Failed to carry KV prefix across context growth ({} -> {}): {}; falling back to checkpoints/Disk KV",
+                        old_n_ctx,
+                        alloc_ctx,
+                        e
+                    );
+                    ctx.clear_memory();
+                }
+            }
+        }
+
         loaded.cached_session = Some(CachedSession {
             ctx,
             n_ctx: alloc_ctx,
-            tokens: Vec::new(),
-            checkpoints: Vec::new(),
+            tokens: restored_tokens,
+            checkpoints: carried_checkpoints,
         });
     }
 
@@ -1227,8 +1293,6 @@ pub fn generate_from_loaded(
         }
     }
     let eval_tokens: &[i32] = eval_tokens_buf.as_ref();
-
-    let n_swa = loaded.model.n_swa();
 
     let mut prompt_eval_override_ms: Option<f64> = None;
     let mut prompt_tokens_override: Option<u32> = None;
@@ -1300,7 +1364,7 @@ pub fn generate_from_loaded(
         if let Some(idx) = best_idx {
             let cp = session.checkpoints[idx].clone();
             session.ctx.clear_memory();
-            match session.ctx.load_state_from_memory(&cp.state_bytes) {
+            match session.ctx.load_seq_state_from_memory(&cp.state_bytes) {
                 Ok(()) => {
                     session.tokens = cp.tokens.clone();
                     reused_len = best_len;
@@ -1580,7 +1644,7 @@ pub fn generate_from_loaded(
                             );
                         }
                         if exact_disk_prefix_only {
-                            if let Ok(bytes) = session.ctx.save_state_to_memory() {
+                            if let Ok(bytes) = session.ctx.save_seq_state_to_memory() {
                                 if session.checkpoints.len() >= 4 {
                                     session.checkpoints.remove(0);
                                 }
@@ -1628,7 +1692,7 @@ pub fn generate_from_loaded(
     };
     if prefill_err.is_none() && tokens_to_decode > 0 && needs_state_checkpoint {
         let session = loaded.cached_session.as_mut().unwrap();
-        match session.ctx.save_state_to_memory() {
+        match session.ctx.save_seq_state_to_memory() {
             Ok(bytes) => {
                 let snap = StateCheckpoint {
                     tokens: eval_tokens.to_vec(),
@@ -2314,6 +2378,10 @@ pub fn compute_gpu_budget(hw: &HardwareProfile, metadata: &ModelMetadata, contex
     let arch_lower = metadata.architecture.to_lowercase();
     let is_mla = arch_lower.contains("glm4moe") || arch_lower.contains("deepseek2") || arch_lower.contains("deepseek3");
 
+    let swa_full_forced = std::env::var("HYPURA_SWA_FULL")
+        .ok()
+        .map_or(false, |v| v == "1" || v.eq_ignore_ascii_case("true"));
+
     let raw_kv_on_gpu = if is_mla {
         // 576 bytes per layer * Q8_0 (1 byte/elem) * layers * context
         576 * metadata.num_layers as u64 * context_length as u64
@@ -2323,14 +2391,36 @@ pub fn compute_gpu_budget(hw: &HardwareProfile, metadata: &ModelMetadata, contex
         } else {
             0
         };
-        2 * metadata.num_layers as u64
-            * metadata.num_kv_heads as u64
-            * head_dim
-            * 2
-            * context_length as u64
+        let bytes_per_layer_tok = 2 * metadata.num_kv_heads as u64 * head_dim * 2;
+        // When `swa_full = false` (default) and GGUF metadata reports a sliding window smaller
+        // than `context_length`, SWA layers only allocate `window + ubatch` cells instead of the
+        // full context (e.g. Gemma 4 26B @ 48K: ~5.1 GiB -> ~212 MiB).
+        if !swa_full_forced {
+            if let Some(swa_win) = metadata.sliding_window.filter(|&w| w > 0 && w < context_length) {
+                let swa_cells = (swa_win as u64 + 2048).min(context_length as u64);
+                let (full_layers, swa_layers) = match metadata.full_attention_interval {
+                    Some(iv) if iv > 1 => {
+                        let full = ((metadata.num_layers / iv).max(1)) as u64;
+                        let swa = (metadata.num_layers as u64).saturating_sub(full);
+                        (full, swa)
+                    }
+                    _ => (0u64, metadata.num_layers as u64),
+                };
+                bytes_per_layer_tok * (full_layers * context_length as u64 + swa_layers * swa_cells)
+            } else {
+                bytes_per_layer_tok * metadata.num_layers as u64 * context_length as u64
+            }
+        } else {
+            bytes_per_layer_tok * metadata.num_layers as u64 * context_length as u64
+        }
     };
 
-    let is_linear_attn_hybrid = arch_lower.contains("qwen35")
+    // Prefer GGUF metadata (`ssm.*` / `recurrent_layers`, or `full_attention_interval > 1` without
+    // SWA) over hardcoded architecture name substrings so new hybrid models work automatically.
+    let is_linear_attn_hybrid = metadata.has_ssm_or_recurrent
+        || (metadata.full_attention_interval.map_or(false, |iv| iv > 1)
+            && metadata.sliding_window.is_none())
+        || arch_lower.contains("qwen35")
         || arch_lower.contains("qwen3next")
         || arch_lower.contains("qwen4")
         || arch_lower.contains("nemotron_h")
@@ -2353,10 +2443,15 @@ pub fn compute_gpu_budget(hw: &HardwareProfile, metadata: &ModelMetadata, contex
     } else {
         1.0 // F16
     };
-    // Linear-attention / Mamba hybrids (e.g. Qwen 3.5/3.8 with full_attention_interval=4,
-    // Nemotron-H) only allocate KV cache on ~1/4 of layers plus ~160 MiB of fixed R/S state.
+    // Linear-attention / Mamba hybrids (e.g. Qwen 3.5/3.8/4 with full_attention_interval=4,
+    // Nemotron-H) only allocate KV cache on `1 / full_attention_interval` layers plus ~160 MiB
+    // of fixed recurrent/conv state.
     let kv_on_gpu = if is_linear_attn_hybrid {
-        ((raw_kv_on_gpu as f64 * kv_scale * 0.28) as u64) + 160 * 1024 * 1024
+        let attn_frac = match metadata.full_attention_interval {
+            Some(iv) if iv > 1 => (1.0 / iv as f64).max(0.15),
+            _ => 0.28,
+        };
+        ((raw_kv_on_gpu as f64 * kv_scale * attn_frac) as u64) + 160 * 1024 * 1024
     } else {
         (raw_kv_on_gpu as f64 * kv_scale) as u64
     };
@@ -3445,6 +3540,9 @@ mod tests {
             is_moe: false,
             num_experts: None,
             num_experts_used: None,
+            full_attention_interval: Some(6),
+            sliding_window: Some(1024),
+            has_ssm_or_recurrent: false,
         };
 
         let budget_32k = compute_gpu_budget(&hw, &meta, 32768);
@@ -3618,6 +3716,9 @@ mod tests {
             is_moe: false,
             num_experts: None,
             num_experts_used: None,
+            full_attention_interval: None,
+            sliding_window: None,
+            has_ssm_or_recurrent: false,
         };
 
         let dense_llama_budget = compute_gpu_budget(&hw, &make_meta("llama"), 32768);
@@ -3884,5 +3985,77 @@ mod tests {
         );
         // Normal non-thinking output -> None
         assert_eq!(active_unclosed_thought_closer("Hello world"), None);
+    }
+
+    #[test]
+    fn test_metadata_driven_swa_and_ssm_gpu_budget() {
+        use crate::profiler::types::*;
+        let hw = HardwareProfile {
+            timestamp: chrono::Utc::now(),
+            system: SystemInfo {
+                os: "macos".into(),
+                arch: "aarch64".into(),
+                machine_model: "Mac mini M4 Pro".into(),
+                total_cores: 14,
+            },
+            memory: MemoryProfile {
+                total_bytes: 24 * 1024 * 1024 * 1024,
+                available_bytes: 20 * 1024 * 1024 * 1024,
+                bandwidth_bytes_per_sec: 273_000_000_000,
+                is_unified: true,
+            },
+            gpu: Some(GpuProfile {
+                backend: GpuBackend::Metal,
+                name: "Apple M4 Pro".into(),
+                vram_bytes: 19 * 1024 * 1024 * 1024,
+                bandwidth_bytes_per_sec: 273_000_000_000,
+                fp16_tflops: 14.0,
+            }),
+            storage: vec![],
+            cpu: CpuProfile {
+                model_name: "Apple M4 Pro".into(),
+                cores_performance: 10,
+                cores_efficiency: 4,
+                has_amx: true,
+                has_neon: true,
+                has_avx512: false,
+                has_avx2: false,
+                int8_gflops: 1000.0,
+            },
+        };
+
+        // Unknown future architecture name detected purely via GGUF `has_ssm_or_recurrent` + `full_attention_interval=4`
+        let base_meta = ModelMetadata {
+            architecture: "future_arch_2027".into(),
+            parameter_count: 30_000_000_000,
+            context_length: 131072,
+            embedding_dim: 4096,
+            num_layers: 48,
+            num_heads: 32,
+            num_kv_heads: 8,
+            vocab_size: 128000,
+            quantization: Some("Q4_K_M".into()),
+            is_moe: false,
+            num_experts: None,
+            num_experts_used: None,
+            full_attention_interval: None,
+            sliding_window: None,
+            has_ssm_or_recurrent: false,
+        };
+        let mut ssm_meta = base_meta.clone();
+        ssm_meta.has_ssm_or_recurrent = true;
+        ssm_meta.full_attention_interval = Some(4);
+
+        let mut swa_meta = base_meta.clone();
+        swa_meta.sliding_window = Some(1024);
+        swa_meta.full_attention_interval = Some(6);
+
+        let base_budget = compute_gpu_budget(&hw, &base_meta, 49152);
+        let ssm_budget = compute_gpu_budget(&hw, &ssm_meta, 49152);
+        let swa_budget = compute_gpu_budget(&hw, &swa_meta, 49152);
+
+        // Both metadata-detected SSM hybrid and compact SWA free > 1.5 GiB of GPU budget at 48K ctx
+        assert!(ssm_budget > base_budget + 1024 * 1024 * 1024);
+        assert!(swa_budget > base_budget + 1500 * 1024 * 1024);
     }
 }

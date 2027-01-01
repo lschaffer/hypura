@@ -554,6 +554,9 @@ fn build_sampling(opts: &GenerateOptions) -> crate::compute::ffi::SamplingParams
     if let Some(rp) = opts.repeat_penalty {
         s.repeat_penalty = rp;
     }
+    if let Some(pp) = opts.presence_penalty {
+        s.presence_penalty = pp;
+    }
     if let Some(n) = opts.num_predict {
         s.max_tokens = n;
     }
@@ -731,11 +734,33 @@ async fn v1_chat_completions_handler(
     };
 
     let mut sampling = crate::compute::ffi::SamplingParams::default();
+    let model_profile = {
+        let manager = state.manager.lock().unwrap();
+        manager.profile_for(&model_name)
+    };
+    if let Some(ref prof) = model_profile {
+        prof.apply_sampling_defaults(&mut sampling);
+    }
     if let Some(t) = req.temperature {
         sampling.temperature = t;
     }
     if let Some(p) = req.top_p {
         sampling.top_p = p;
+    }
+    if let Some(k) = req.top_k {
+        sampling.top_k = k;
+    }
+    if let Some(m) = req.min_p {
+        sampling.min_p = m;
+    }
+    if let Some(rp) = req.repeat_penalty {
+        sampling.repeat_penalty = rp;
+    }
+    if let Some(pp) = req.presence_penalty {
+        sampling.presence_penalty = pp;
+    }
+    if let Some(fp) = req.frequency_penalty {
+        sampling.frequency_penalty = fp;
     }
     if let Some(m) = req.max_tokens {
         sampling.max_tokens = m;
@@ -746,19 +771,11 @@ async fn v1_chat_completions_handler(
     if let Some(seed) = req.seed {
         sampling.seed = seed;
     }
-    if let Some(rp) = req.presence_penalty {
-        sampling.repeat_penalty = rp;
-    }
 
     // Convert OpenAIChatMessage to internal ChatMessage while resolving tool_call_id -> function name
     let mut id_to_tool_name = std::collections::HashMap::<String, String>::new();
     let no_think_flag = req.is_thinking_disabled();
-    let profile_effort = {
-        let manager = state.manager.lock().unwrap();
-        manager
-            .profile_for(&model_name)
-            .and_then(|p| p.reasoning_effort)
-    };
+    let profile_effort = model_profile.and_then(|p| p.reasoning_effort);
     let effective_effort = req
         .effective_reasoning_effort()
         .or(profile_effort)
@@ -954,6 +971,7 @@ async fn v1_chat_completions_handler(
             full_response.push_str(&token.text);
         }
         let result = result_rx.await.ok();
+        let reasoning_content = crate::server::chat::extract_reasoning_content(&full_response);
         let (content, tool_calls) = crate::server::chat::parse_tool_calls(&full_response);
 
         let openai_tool_calls: Option<Vec<OpenAIToolCall>> = tool_calls.map(|tcs| {
@@ -975,7 +993,7 @@ async fn v1_chat_completions_handler(
 
         let has_tool_calls = openai_tool_calls.is_some();
         let finish_reason = if has_tool_calls { "tool_calls" } else { "stop" };
-        let message_content = if has_tool_calls && content.is_empty() {
+        let message_content = if (has_tool_calls || reasoning_content.is_some()) && content.is_empty() {
             None
         } else {
             Some(content)
@@ -994,6 +1012,7 @@ async fn v1_chat_completions_handler(
                 message: OpenAIChatMessage {
                     role: "assistant".into(),
                     content: message_content,
+                    reasoning_content,
                     name: None,
                     tool_calls: openai_tool_calls,
                     tool_call_id: None,
@@ -1239,6 +1258,20 @@ struct UpsertProfileRequest {
     reasoning_effort: Option<String>,
     #[serde(default)]
     mmproj_path: Option<String>,
+    #[serde(default)]
+    temperature: Option<f32>,
+    #[serde(default)]
+    top_p: Option<f32>,
+    #[serde(default)]
+    top_k: Option<i32>,
+    #[serde(default)]
+    min_p: Option<f32>,
+    #[serde(default)]
+    repeat_penalty: Option<f32>,
+    #[serde(default)]
+    presence_penalty: Option<f32>,
+    #[serde(default)]
+    frequency_penalty: Option<f32>,
 }
 
 async fn hypura_upsert_profile_handler(
@@ -1251,6 +1284,13 @@ async fn hypura_upsert_profile_handler(
         kv_quant: req.kv_quant,
         reasoning_effort: req.reasoning_effort,
         mmproj_path: req.mmproj_path,
+        temperature: req.temperature,
+        top_p: req.top_p,
+        top_k: req.top_k,
+        min_p: req.min_p,
+        repeat_penalty: req.repeat_penalty,
+        presence_penalty: req.presence_penalty,
+        frequency_penalty: req.frequency_penalty,
     };
     match mgr.profiles.upsert(req.model.clone(), profile) {
         Ok(()) => Json(serde_json::json!({ "status": "saved", "model": req.model })).into_response(),

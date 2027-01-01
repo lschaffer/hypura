@@ -2112,7 +2112,10 @@ fn strip_thought_blocks(text: &str) -> String {
                 let full_end_idx = start_idx + start_tag.len() + end_idx + end_tag.len();
                 result.replace_range(start_idx..full_end_idx, "");
             } else {
-                result.replace_range(start_idx..start_idx + start_tag.len(), "");
+                // Unclosed reasoning block: strip trailing unfinished thought instead of
+                // leaking it into tool-call parsing or user-visible `content`.
+                result.truncate(start_idx);
+                break;
             }
         }
     }
@@ -3092,6 +3095,75 @@ fn find_matching_brace(s: &str) -> Option<usize> {
     None
 }
 
+/// Extract concatenated reasoning text from closed or unclosed thought channels
+/// (`<think>...</think>`, `<|channel>thought...<channel|>`, `to=self<|message|>...<|eom|>`, etc.)
+/// for non-streaming OpenAI `message.reasoning_content`.
+pub fn extract_reasoning_content(raw: &str) -> Option<String> {
+    const PATTERNS: &[(&str, &str, Option<&str>)] = &[
+        ("<|start|>assistant to=self<|message|>", "<|eom|>", Some("<|eot|>")),
+        ("to=self<|message|>", "<|eom|>", Some("<|eot|>")),
+        ("<|channel>thought", "<channel|>", None),
+        ("<|channel|>thought", "<|end|>", Some("<channel|>")),
+        ("<|channel|>analysis", "<|end|>", None),
+        ("<|thought>", "<thought|>", Some("</thought|>")),
+        ("<|content_thinking|>", "<|end_message|>", None),
+        ("<thought>", "</thought>", None),
+        ("<think>", "</think>", None),
+        ("[THINK]", "[/THINK]", None),
+    ];
+
+    let mut remaining = raw;
+    let mut collected = String::new();
+    loop {
+        let mut earliest_open: Option<(usize, &str, &str, Option<&str>)> = None;
+        for &(open_tag, close_tag, alt_close) in PATTERNS {
+            if let Some(idx) = remaining.find(open_tag) {
+                if earliest_open.map_or(true, |(best, _, _, _)| idx < best) {
+                    earliest_open = Some((idx, open_tag, close_tag, alt_close));
+                }
+            }
+        }
+        let Some((open_idx, open_tag, close_tag, alt_close)) = earliest_open else {
+            break;
+        };
+        let after_open = &remaining[open_idx + open_tag.len()..];
+        let primary = after_open.find(close_tag).map(|i| (i, close_tag.len()));
+        let alt = alt_close.and_then(|a| after_open.find(a).map(|i| (i, a.len())));
+        let close = match (primary, alt) {
+            (Some(p), Some(a)) => Some(if p.0 <= a.0 { p } else { a }),
+            (Some(p), None) => Some(p),
+            (None, Some(a)) => Some(a),
+            (None, None) => None,
+        };
+        let piece = match close {
+            Some((end_idx, end_len)) => {
+                let text = &after_open[..end_idx];
+                remaining = &after_open[end_idx + end_len..];
+                text
+            }
+            None => {
+                remaining = "";
+                after_open
+            }
+        };
+        let trimmed = piece.trim();
+        if !trimmed.is_empty() {
+            if !collected.is_empty() {
+                collected.push('\n');
+            }
+            collected.push_str(trimmed);
+        }
+        if remaining.is_empty() {
+            break;
+        }
+    }
+    if collected.is_empty() {
+        None
+    } else {
+        Some(collected)
+    }
+}
+
 /// Strip thought channels and special control tags from model output
 fn strip_channel_tags(text: &str) -> String {
     let mut result = text.to_string();
@@ -3130,7 +3202,10 @@ fn strip_channel_tags(text: &str) -> String {
                 let full_end_idx = start_idx + start_tag.len() + end_idx + end_tag.len();
                 result.replace_range(start_idx..full_end_idx, "");
             } else {
-                result.replace_range(start_idx..start_idx + start_tag.len(), "");
+                // Unclosed reasoning block (e.g., max_tokens hit mid-thought): strip the entire
+                // trailing unfinished thought instead of leaking it into user-visible `content`.
+                result.truncate(start_idx);
+                break;
             }
         }
     }
@@ -3857,5 +3932,34 @@ mod tests {
         let (text, calls) = parse_tool_calls(raw_final);
         assert!(calls.is_none());
         assert_eq!(text, "Coldest station: LB Zentrale (1.7 °C).");
+    }
+
+    #[test]
+    fn test_extract_reasoning_content_and_unclosed_think_does_not_leak() {
+        let closed = "<think>\nChecking temperatures 🌡️\n</think>\n\nColdest: 1.8 °C 🥇";
+        assert_eq!(
+            extract_reasoning_content(closed).as_deref(),
+            Some("Checking temperatures 🌡️")
+        );
+        let (content, calls) = parse_tool_calls(closed);
+        assert!(calls.is_none());
+        assert_eq!(content, "Coldest: 1.8 °C 🥇");
+
+        // Unclosed <think> (e.g. max_tokens hit mid-thought) -> reasoning captured, content empty
+        let unclosed = "<think>\nStill comparing 38 rows...";
+        assert_eq!(
+            extract_reasoning_content(unclosed).as_deref(),
+            Some("Still comparing 38 rows...")
+        );
+        let (content, calls) = parse_tool_calls(unclosed);
+        assert!(calls.is_none());
+        assert!(content.is_empty(), "unclosed think leaked into content: {content:?}");
+
+        // Muse Glimmer to=self reasoning extraction
+        let muse = " to=self<|message|>Inspecting sensors.<|eom|><|start|>assistant to=user<|message|>Done.<|eot|>";
+        assert_eq!(
+            extract_reasoning_content(muse).as_deref(),
+            Some("Inspecting sensors.")
+        );
     }
 }

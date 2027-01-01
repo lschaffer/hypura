@@ -20,6 +20,21 @@ pub struct ModelProfile {
     /// Optional explicit multimodal projector GGUF path (`mmproj-*.gguf`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mmproj_path: Option<String>,
+    /// Optional per-model sampling defaults (overridden by explicit request parameters).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_k: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_p: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat_penalty: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presence_penalty: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frequency_penalty: Option<f32>,
 }
 
 impl ModelProfile {
@@ -32,11 +47,42 @@ impl ModelProfile {
         }
     }
 
+    pub fn apply_sampling_defaults(&self, sampling: &mut crate::compute::ffi::SamplingParams) {
+        if let Some(t) = self.temperature {
+            sampling.temperature = t;
+        }
+        if let Some(p) = self.top_p {
+            sampling.top_p = p;
+        }
+        if let Some(k) = self.top_k {
+            sampling.top_k = k;
+        }
+        if let Some(m) = self.min_p {
+            sampling.min_p = m;
+        }
+        if let Some(r) = self.repeat_penalty {
+            sampling.repeat_penalty = r;
+        }
+        if let Some(pp) = self.presence_penalty {
+            sampling.presence_penalty = pp;
+        }
+        if let Some(fp) = self.frequency_penalty {
+            sampling.frequency_penalty = fp;
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.context_size.is_none()
             && self.kv_quant.as_deref().map_or(true, |s| s.is_empty() || s.eq_ignore_ascii_case("auto"))
             && self.reasoning_effort.as_deref().map_or(true, |s| s.is_empty() || s.eq_ignore_ascii_case("default"))
             && self.mmproj_path.as_deref().map_or(true, |s| s.is_empty())
+            && self.temperature.is_none()
+            && self.top_p.is_none()
+            && self.top_k.is_none()
+            && self.min_p.is_none()
+            && self.repeat_penalty.is_none()
+            && self.presence_penalty.is_none()
+            && self.frequency_penalty.is_none()
     }
 }
 
@@ -138,7 +184,9 @@ mod tests {
                     context_size: Some(16384),
                     kv_quant: Some("q8_0".into()),
                     reasoning_effort: Some("low".into()),
-                    mmproj_path: None,
+                    temperature: Some(0.6),
+                    presence_penalty: Some(0.4),
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -148,6 +196,11 @@ mod tests {
         assert_eq!(p.context_size, Some(16384));
         assert_eq!(p.parsed_kv_quant(), Some(KvQuantization::Q8_0));
         assert_eq!(p.reasoning_effort.as_deref(), Some("low"));
+        let mut sampling = crate::compute::ffi::SamplingParams::default();
+        assert_eq!(sampling.repeat_penalty, 1.0);
+        p.apply_sampling_defaults(&mut sampling);
+        assert_eq!(sampling.temperature, 0.6);
+        assert_eq!(sampling.presence_penalty, 0.4);
 
         let _ = std::fs::remove_file(&tmp);
     }

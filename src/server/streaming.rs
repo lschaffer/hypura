@@ -126,13 +126,41 @@ pub fn ndjson_generate_stream(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StreamFilterState {
     Prefix,
+    InThought {
+        close_tag: &'static str,
+        alt_close: Option<&'static str>,
+    },
     StreamingProse,
     SuppressToolCall,
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct StreamFilterEvents {
+    content: Option<String>,
+    reasoning: Option<String>,
+}
+
+impl StreamFilterEvents {
+    fn merge(&mut self, other: StreamFilterEvents) {
+        if let Some(r) = other.reasoning {
+            match self.reasoning {
+                Some(ref mut existing) => existing.push_str(&r),
+                None => self.reasoning = Some(r),
+            }
+        }
+        if let Some(c) = other.content {
+            match self.content {
+                Some(ref mut existing) => existing.push_str(&c),
+                None => self.content = Some(c),
+            }
+        }
+    }
+}
+
 /// Stateful token-stream filter shared by `/api/chat` and `/v1/chat/completions`
-/// so reasoning blocks, raw tool-call XML/JSON/tags, and turn-end control tokens
-/// never leak into user-visible `content` deltas.
+/// so reasoning blocks stream cleanly into `reasoning_content` (and never leak
+/// unclosed thoughts into `content`), while raw tool-call XML/JSON/tags and
+/// turn-end control tokens are suppressed from user-visible `content` deltas.
 struct ChatStreamFilter {
     state: StreamFilterState,
     buffer: String,
@@ -279,7 +307,10 @@ impl ChatStreamFilter {
             "</s>",
         ];
         let max_check = s.len().min(20);
-        let start_from = s.len() - max_check;
+        let mut start_from = s.len() - max_check;
+        while start_from > 0 && !s.is_char_boundary(start_from) {
+            start_from -= 1;
+        }
         for (offset, _) in s[start_from..].char_indices() {
             let idx = start_from + offset;
             let suffix = &s[idx..];
@@ -291,67 +322,135 @@ impl ChatStreamFilter {
     }
 
     fn push(&mut self, piece: &str) -> Option<String> {
+        self.push_events(piece).content
+    }
+
+    fn finish(&mut self) -> Option<String> {
+        self.finish_events().content
+    }
+
+    fn push_events(&mut self, piece: &str) -> StreamFilterEvents {
         match self.state {
-            StreamFilterState::SuppressToolCall => None,
+            StreamFilterState::SuppressToolCall => StreamFilterEvents::default(),
+            StreamFilterState::InThought {
+                close_tag,
+                alt_close,
+            } => {
+                self.buffer.push_str(piece);
+                let mut ev = StreamFilterEvents::default();
+
+                // Match earliest closing tag (primary or alt)
+                let primary = self.buffer.find(close_tag).map(|i| (i, close_tag.len()));
+                let alt = alt_close.and_then(|a| self.buffer.find(a).map(|i| (i, a.len())));
+                let earliest = match (primary, alt) {
+                    (Some(p), Some(a)) => Some(if p.0 <= a.0 { p } else { a }),
+                    (Some(p), None) => Some(p),
+                    (None, Some(a)) => Some(a),
+                    (None, None) => None,
+                };
+
+                if let Some((close_idx, close_len)) = earliest {
+                    let thought_tail = self.buffer[..close_idx].to_string();
+                    if !thought_tail.is_empty() {
+                        ev.reasoning = Some(thought_tail);
+                    }
+                    let rest = self.buffer[close_idx + close_len..].trim_start().to_string();
+                    self.buffer.clear();
+                    self.state = StreamFilterState::Prefix;
+                    if !rest.is_empty() {
+                        let next = self.push_events(&rest);
+                        ev.merge(next);
+                    }
+                    return ev;
+                }
+
+                // Still inside active thought block: stream safe prefix before any potential partial closing tag
+                let hold = close_tag
+                    .len()
+                    .max(alt_close.map_or(0, str::len))
+                    .saturating_sub(1);
+                let mut safe_len = self.buffer.len().saturating_sub(hold);
+                while safe_len > 0 && !self.buffer.is_char_boundary(safe_len) {
+                    safe_len -= 1;
+                }
+                if safe_len > 0 {
+                    let emit = self.buffer[..safe_len].to_string();
+                    self.buffer.drain(..safe_len);
+                    ev.reasoning = Some(emit);
+                }
+                ev
+            }
             StreamFilterState::Prefix => {
                 self.buffer.push_str(piece);
+                let mut ev = StreamFilterEvents::default();
 
-                // 1. Strip any completed leading thought blocks; hold back while inside an unclosed thought block.
-                let thought_pairs = [
-                    ("<|start|>assistant to=self<|message|>", "<|eom|>"),
-                    ("to=self<|message|>", "<|eom|>"),
-                    ("<|start|>assistant to=commentary<|message|>", "<|eom|>"),
-                    ("to=commentary<|message|>", "<|eom|>"),
-                    ("<|channel>thought", "<channel|>"),
-                    ("<|channel|>thought", "<|end|>"),
-                    ("<|channel|>analysis", "<|end|>"),
-                    ("<|thought>", "<thought|>"),
-                    ("<|content_thinking|>", "<|end_message|>"),
-                    ("<thought>", "</thought>"),
-                    ("<think>", "</think>"),
-                    ("[THINK]", "[/THINK]"),
+                // 1. Route leading thought blocks into `reasoning_content` (streaming incrementally
+                // while inside an unclosed thought block so thinking never leaks into `content`).
+                const THOUGHT_PAIRS: &[(&str, &str, Option<&str>)] = &[
+                    ("<|start|>assistant to=self<|message|>", "<|eom|>", Some("<|eot|>")),
+                    ("to=self<|message|>", "<|eom|>", Some("<|eot|>")),
+                    ("<|start|>assistant to=commentary<|message|>", "<|eom|>", Some("<|eot|>")),
+                    ("to=commentary<|message|>", "<|eom|>", Some("<|eot|>")),
+                    ("<|channel>thought", "<channel|>", None),
+                    ("<|channel|>thought", "<|end|>", Some("<channel|>")),
+                    ("<|channel|>analysis", "<|end|>", None),
+                    ("<|thought>", "<thought|>", Some("</thought|>")),
+                    ("<|content_thinking|>", "<|end_message|>", None),
+                    ("<thought>", "</thought>", None),
+                    ("<think>", "</think>", None),
+                    ("[THINK]", "[/THINK]", None),
                 ];
 
                 loop {
                     let trimmed = self.buffer.trim_start();
                     if trimmed.is_empty() {
-                        return None;
+                        return ev;
                     }
-                    let mut stripped_one = false;
-                    for (open_tag, close_tag) in thought_pairs {
-                        if trimmed.starts_with(open_tag) {
-                            let after_open = &trimmed[open_tag.len()..];
-                            let close_match = after_open
-                                .find(close_tag)
-                                .map(|i| i + close_tag.len())
-                                .or_else(|| {
-                                    if open_tag == "<|channel|>thought" {
-                                        after_open.find("<channel|>").map(|i| i + "<channel|>".len())
-                                    } else if open_tag == "<|thought>" {
-                                        after_open.find("</thought|>").map(|i| i + "</thought|>".len())
-                                    } else {
-                                        None
-                                    }
-                                });
+                    let mut matched_open = false;
+                    for &(open_tag, close_tag, alt_close) in THOUGHT_PAIRS {
+                        if let Some(after_open) = trimmed.strip_prefix(open_tag) {
+                            let primary = after_open.find(close_tag).map(|i| (i, close_tag.len()));
+                            let alt = alt_close.and_then(|a| after_open.find(a).map(|i| (i, a.len())));
+                            let earliest = match (primary, alt) {
+                                (Some(p), Some(a)) => Some(if p.0 <= a.0 { p } else { a }),
+                                (Some(p), None) => Some(p),
+                                (None, Some(a)) => Some(a),
+                                (None, None) => None,
+                            };
 
-                            if let Some(end_rel) = close_match {
-                                self.buffer = after_open[end_rel..].trim_start().to_string();
-                                stripped_one = true;
+                            if let Some((close_idx, close_len)) = earliest {
+                                let thought_text = after_open[..close_idx].to_string();
+                                if !thought_text.is_empty() {
+                                    ev.merge(StreamFilterEvents {
+                                        content: None,
+                                        reasoning: Some(thought_text),
+                                    });
+                                }
+                                self.buffer = after_open[close_idx + close_len..].trim_start().to_string();
+                                matched_open = true;
                                 break;
                             } else {
-                                // Still inside active reasoning block
-                                return None;
+                                // Transition into streaming `InThought` state
+                                let rem = after_open.to_string();
+                                self.buffer.clear();
+                                self.state = StreamFilterState::InThought {
+                                    close_tag,
+                                    alt_close,
+                                };
+                                let next = self.push_events(&rem);
+                                ev.merge(next);
+                                return ev;
                             }
                         }
                     }
-                    if !stripped_one {
+                    if !matched_open {
                         break;
                     }
                 }
 
                 let trimmed = self.buffer.trim_start();
                 if trimmed.is_empty() {
-                    return None;
+                    return ev;
                 }
 
                 // 2. Detect tool calls early so raw XML/JSON/Mistral/Gemma tags never leak to content
@@ -385,7 +484,7 @@ impl ChatStreamFilter {
                 {
                     self.state = StreamFilterState::SuppressToolCall;
                     self.buffer.clear();
-                    return None;
+                    return ev;
                 }
 
                 // 3. Strip Harmony channel headers like `to=user<|message|>` or `to=user\n`
@@ -393,33 +492,32 @@ impl ChatStreamFilter {
                     let user_text = trimmed[msg_idx + "<|message|>".len()..].to_string();
                     self.buffer.clear();
                     self.state = StreamFilterState::StreamingProse;
-                    return if user_text.is_empty() {
-                        None
-                    } else {
-                        self.push(&user_text)
-                    };
+                    if !user_text.is_empty() {
+                        ev.merge(self.push_events(&user_text));
+                    }
+                    return ev;
                 }
 
                 if let Some(user_text) = trimmed.strip_prefix("to=user\n") {
                     let rem = user_text.to_string();
                     self.buffer.clear();
                     self.state = StreamFilterState::StreamingProse;
-                    return if rem.is_empty() {
-                        None
-                    } else {
-                        self.push(&rem)
-                    };
+                    if !rem.is_empty() {
+                        ev.merge(self.push_events(&rem));
+                    }
+                    return ev;
                 }
 
                 // 4. Hold back while buffer could still complete into a protocol/tool tag
                 if Self::is_possible_prefix_of_protocol_tag(trimmed) {
-                    return None;
+                    return ev;
                 }
 
                 // Confirmed prose: transition to StreamingProse and run mid-stream tail check
                 let initial = std::mem::take(&mut self.buffer);
                 self.state = StreamFilterState::StreamingProse;
-                self.push(&initial)
+                ev.merge(self.push_events(&initial));
+                ev
             }
             StreamFilterState::StreamingProse => {
                 self.buffer.push_str(piece);
@@ -429,37 +527,54 @@ impl ChatStreamFilter {
                     let before = Self::strip_control_suffixes(self.buffer[..tool_idx].to_string());
                     self.buffer.clear();
                     self.state = StreamFilterState::SuppressToolCall;
-                    return if before.is_empty() { None } else { Some(before) };
+                    return StreamFilterEvents {
+                        content: if before.is_empty() { None } else { Some(before) },
+                        reasoning: None,
+                    };
                 }
 
                 self.buffer = Self::strip_control_suffixes(std::mem::take(&mut self.buffer));
                 let hold = Self::trailing_holdback_len(&self.buffer);
-                let safe_len = self.buffer.len().saturating_sub(hold);
+                let mut safe_len = self.buffer.len().saturating_sub(hold);
+                while safe_len > 0 && !self.buffer.is_char_boundary(safe_len) {
+                    safe_len -= 1;
+                }
                 if safe_len == 0 {
-                    return None;
+                    return StreamFilterEvents::default();
                 }
                 let emit = self.buffer[..safe_len].to_string();
                 self.buffer.drain(..safe_len);
-                Some(emit)
+                StreamFilterEvents {
+                    content: Some(emit),
+                    reasoning: None,
+                }
             }
         }
     }
 
-    fn finish(&mut self) -> Option<String> {
+    fn finish_events(&mut self) -> StreamFilterEvents {
         match self.state {
             StreamFilterState::SuppressToolCall => {
                 self.buffer.clear();
-                None
+                StreamFilterEvents::default()
+            }
+            StreamFilterState::InThought { .. } => {
+                // Unclosed reasoning block at end of generation: flush to `reasoning_content`
+                // and NEVER leak unfinished thinking into `content`.
+                let rem = Self::strip_control_suffixes(std::mem::take(&mut self.buffer));
+                StreamFilterEvents {
+                    content: None,
+                    reasoning: if rem.is_empty() { None } else { Some(rem) },
+                }
             }
             StreamFilterState::Prefix | StreamFilterState::StreamingProse => {
                 if self.buffer.is_empty() {
-                    return None;
+                    return StreamFilterEvents::default();
                 }
                 let rem = Self::strip_control_suffixes(std::mem::take(&mut self.buffer));
-                if rem.trim().is_empty() {
-                    None
-                } else {
-                    Some(rem)
+                StreamFilterEvents {
+                    content: if rem.trim().is_empty() { None } else { Some(rem) },
+                    reasoning: None,
                 }
             }
         }
@@ -797,12 +912,15 @@ pub fn sse_openai_chat_stream_with_progress(
 
             full_response.push_str(&token.text);
 
-            if let Some(visible) = filter.push(&token.text) {
-                let chunk = make_openai_chat_chunk(
+            let ev = filter.push_events(&token.text);
+            if ev.reasoning.is_some() || ev.content.is_some() {
+                let chunk = make_openai_chat_chunk_ext(
                     &chat_id,
                     &model_name,
                     created,
-                    Some(visible),
+                    ev.content,
+                    ev.reasoning,
+                    None,
                     None,
                     None,
                 );
@@ -815,18 +933,24 @@ pub fn sse_openai_chat_stream_with_progress(
         let _ = result_rx.await;
         let (_cleaned_content, tool_calls) = crate::server::chat::parse_tool_calls(&full_response);
 
-        if tool_calls.is_none() {
-            if let Some(rem) = filter.finish() {
-                let chunk = make_openai_chat_chunk(
-                    &chat_id,
-                    &model_name,
-                    created,
-                    Some(rem),
-                    None,
-                    None,
-                );
-                let _ = tx.send(Ok(chunk)).await;
-            }
+        let tail_ev = filter.finish_events();
+        let emit_content = if tool_calls.is_none() {
+            tail_ev.content
+        } else {
+            None
+        };
+        if tail_ev.reasoning.is_some() || emit_content.is_some() {
+            let chunk = make_openai_chat_chunk_ext(
+                &chat_id,
+                &model_name,
+                created,
+                emit_content,
+                tail_ev.reasoning,
+                None,
+                None,
+                None,
+            );
+            let _ = tx.send(Ok(chunk)).await;
         }
 
         if let Some(calls) = tool_calls {
@@ -1103,10 +1227,24 @@ mod tests {
         let bytes = axum::body::to_bytes(body, 64 * 1024).await.unwrap();
         let sse_text = String::from_utf8(bytes.to_vec()).unwrap();
 
-        // Raw XML tags and thought blocks must never leak into streamed content deltas
+        // Raw XML tags and thought delimiters must never leak into SSE; thinking streams in
+        // `reasoning_content` while tool tags never appear in user-visible `content`.
         assert!(!sse_text.contains("<think>"), "leaked <think> in SSE: {sse_text}");
+        assert!(!sse_text.contains("</think>"), "leaked </think> in SSE: {sse_text}");
         assert!(!sse_text.contains("<tool_call"), "leaked <tool_call in SSE: {sse_text}");
-        assert!(!sse_text.contains("<function="), "leaked <function= in SSE: {sse_text}");
+        assert!(
+            sse_text.contains("\"reasoning_content\":"),
+            "expected reasoning_content deltas in SSE: {sse_text}"
+        );
+        for line in sse_text.lines() {
+            if let Some(json_str) = line.strip_prefix("data: ") {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(json_str) {
+                    if let Some(c) = v["choices"][0]["delta"]["content"].as_str() {
+                        assert!(!c.contains("<function="), "leaked <function= in content: {c}");
+                    }
+                }
+            }
+        }
 
         // Tool call delta chunk must include `"index":0` and `finish_reason:null`,
         // followed by a separate chunk with `"finish_reason":"tool_calls"`.
@@ -1241,5 +1379,63 @@ mod tests {
         assert!(sse_text.contains("\"reasoning_content\":\"[Hypura] Prefill: 10240/40960"), "missing reasoning progress: {sse_text}");
         assert!(sse_text.contains("\"content\":\"Done!\""), "missing final content: {sse_text}");
         assert!(live_prefill.lock().unwrap().is_none(), "live_prefill should be cleared after stream ends");
+    }
+
+    #[test]
+    fn test_chat_stream_filter_emoji_near_tag_boundary_does_not_panic_and_streams_reasoning() {
+        // Multi-byte UTF-8 emojis & German umlauts around the 20-byte holdback boundary must never panic
+        let mut f = ChatStreamFilter::new();
+        let mut reasoning = String::new();
+        let mut content = String::new();
+        for piece in [
+            "<think>\n",
+            "Prüfe Stationen 🌡️🥇 und Temperaturen über 20 °C",
+            "</think>\n",
+            "Die kälteste Station ist 🥇 WSAgrar LB Zentrale mit 1,8 °C 🌡️ — alles läuft flüssig!",
+            "<|im_end|>",
+        ] {
+            let ev = f.push_events(piece);
+            if let Some(r) = ev.reasoning {
+                reasoning.push_str(&r);
+            }
+            if let Some(c) = ev.content {
+                content.push_str(&c);
+            }
+        }
+        let tail = f.finish_events();
+        if let Some(r) = tail.reasoning {
+            reasoning.push_str(&r);
+        }
+        if let Some(c) = tail.content {
+            content.push_str(&c);
+        }
+        assert!(reasoning.contains("🌡️🥇"));
+        assert_eq!(
+            content,
+            "Die kälteste Station ist 🥇 WSAgrar LB Zentrale mit 1,8 °C 🌡️ — alles läuft flüssig!"
+        );
+
+        // Unclosed <think> must NEVER leak into `content`
+        let mut unclosed = ChatStreamFilter::new();
+        let mut u_reasoning = String::new();
+        let mut u_content = String::new();
+        for piece in ["<think>\n", "Still thinking about 🌡️...", " running out of tokens"] {
+            let ev = unclosed.push_events(piece);
+            if let Some(r) = ev.reasoning {
+                u_reasoning.push_str(&r);
+            }
+            if let Some(c) = ev.content {
+                u_content.push_str(&c);
+            }
+        }
+        let tail = unclosed.finish_events();
+        if let Some(r) = tail.reasoning {
+            u_reasoning.push_str(&r);
+        }
+        if let Some(c) = tail.content {
+            u_content.push_str(&c);
+        }
+        assert!(u_content.is_empty(), "unclosed think leaked into content: {u_content:?}");
+        assert!(u_reasoning.contains("Still thinking about 🌡️... running out of tokens"));
     }
 }
